@@ -84,3 +84,44 @@ The bundled 128-unit weights were distilled from the v0.1.3 teacher on
 `training10.dat` with `--model KING_RELATIVE_128`. They are an initial model
 trained on 1,180 positions. The bundled 64-unit and V1 weights predate distillation.
 See [the MIT License](../../LICENSE.txt) for the engine and bundled weights.
+
+## Learning from recorded moves with the Bonanza method
+
+The NNUE and legacy batch learners share the search that compares the recorded
+move with the other legal moves. Both search the principal variation after each
+move, select alternatives in the same 256-point window, and use the same
+bounded sigmoid loss on the score difference between the two PV leaves.
+The comparison uses the original player's perspective and includes each
+leaf's material score. Fail-low alternatives are discarded. Fail-highs
+contribute a fixed loss of 1 and produce no gradient, as in legacy learning.
+The NNUE updates use Adam and quantized forward passes.
+
+Each round searches again with the latest NNUE weights before training on
+the new comparisons. By default, each round uses all moves and one training
+epoch. Use `--max-plies 24` to train on the first 24 half-moves of each game.
+Use `--init` to fine-tune a model such as the output from distillation, or
+omit it to start from seeded random weights. Build the data tool and choose
+`--model` for the same architecture as the initial and output weights.
+
+```sh
+cmake -S src/usi -B out/build/nnue-bonanza -DCMAKE_BUILD_TYPE=Release
+cmake --build out/build/nnue-bonanza --target sunfish_nnue_bonanza_data
+
+python tools/nnue/bonanza.py \
+  --data-tool out/build/nnue-bonanza/sunfish_nnue_bonanza_data \
+  --init out/build/nnue-distill/nnue-king-relative.bin \
+  --rounds 3 --depth 1 --max-plies 24 \
+  --output out/build/nnue-bonanza/nnue-king-relative.bin \
+  kifu/learn/training10.dat
+```
+
+CSA records can be supplied in place of the `.dat` file. For other models,
+set `-DSUNFISH_NNUE_MODEL=KING_RELATIVE_128` or `V1` when configuring the tool
+and pass the corresponding value with `--model` to the trainer. The output
+uses the same file format and runtime loading rules as the distilled models.
+
+Temporary comparison data is stored next to the output and read in batches.
+When a held-out game has comparable pairs, the trainer reports validation
+loss before and after the round on those same PV leaves. The alternatives
+are searched again for the next round, so each report describes the
+comparisons from that round.

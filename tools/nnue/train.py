@@ -131,6 +131,55 @@ def quantize(weights):
     return np.rint(weights * WEIGHT_SCALE).clip(-128, 127).astype(np.int8)
 
 
+def initial_parameters(model, random):
+    embeddings = random.normal(0, 0.05, (model.features + 1, model.hidden)).astype(np.float32)
+    embeddings[-1] = 0
+    bias = np.full(model.hidden, 0.5, dtype=np.float32)
+    head = random.normal(0, 0.05, model.hidden).astype(np.float32)
+    return [embeddings, bias, head]
+
+
+def weight_bytes(model, weights):
+    embeddings, bias, head = weights
+    return model.magic + bias.tobytes() + embeddings[:-1].tobytes() + head.tobytes()
+
+
+def forward(features, weights, embeddings, bias):
+    accumulator = (embeddings[features] * weights).sum(axis=2) + bias
+    hidden = accumulator.clip(0, 127 / WEIGHT_SCALE)
+    return accumulator, hidden[:, 0] - hidden[:, 1]
+
+
+def gradients(features, weights, accumulator, difference, head, error, embedding_shape):
+    gradient = error[:, None, None] * head * np.array([1, -1], dtype=np.float32)[None, :, None]
+    gradient *= (accumulator > 0) & (accumulator < 127 / WEIGHT_SCALE)
+    embedding_gradient = np.zeros(embedding_shape, dtype=np.float32)
+    np.add.at(embedding_gradient, features, gradient[:, :, None] * weights)
+    return [embedding_gradient, gradient.sum(axis=(0, 1)), difference.T @ error]
+
+
+class Adam:
+    def __init__(self, params, l2=0.003):
+        self.params = params
+        self.l2 = l2
+        self.first_moments = [np.zeros_like(param) for param in params]
+        self.second_moments = [np.zeros_like(param) for param in params]
+        self.step = 0
+
+    def update(self, parameter_gradients):
+        self.step += 1
+        for param, grad, first, second in zip(self.params, parameter_gradients,
+                                               self.first_moments, self.second_moments):
+            grad = grad + self.l2 * param
+            first *= 0.9
+            first += 0.1 * grad
+            second *= 0.999
+            second += 0.001 * grad * grad
+            param -= 0.002 * (first / (1 - 0.9**self.step)) / (
+                np.sqrt(second / (1 - 0.999**self.step)) + 1e-8
+            )
+
+
 def train(paths, output, epochs, model):
     ids, counts, labels, validation = read_data(paths, model)
     training = np.flatnonzero(~validation)
@@ -139,14 +188,8 @@ def train(paths, output, epochs, model):
         raise ValueError("Training and validation each need at least one game")
 
     random = np.random.default_rng(4)
-    embeddings = random.normal(0, 0.05, (model.features + 1, model.hidden)).astype(np.float32)
-    embeddings[-1] = 0
-    bias = np.full(model.hidden, 0.5, dtype=np.float32)
-    head = random.normal(0, 0.05, model.hidden).astype(np.float32)
-    params = [embeddings, bias, head]
-    first_moments = [np.zeros_like(param) for param in params]
-    second_moments = [np.zeros_like(param) for param in params]
-    step = 0
+    params = initial_parameters(model, random)
+    optimizer = Adam(params)
 
     expected = labels[held_out] * SCORE_SCALE
     baseline = np.sqrt(np.mean(expected**2))
@@ -163,25 +206,10 @@ def train(paths, output, epochs, model):
                 ]
             else:
                 active_embeddings, active_bias, active_head = params
-            accumulator = (active_embeddings[features] * weights).sum(axis=2) + active_bias
-            hidden = accumulator.clip(0, 127 / WEIGHT_SCALE)
-            difference = hidden[:, 0] - hidden[:, 1]
+            accumulator, difference = forward(features, weights, active_embeddings, active_bias)
             error = (difference @ active_head - labels[batch]) / len(batch)
-            gradient = error[:, None, None] * active_head * np.array([1, -1], dtype=np.float32)[None, :, None]
-            gradient *= (accumulator > 0) & (accumulator < 127 / WEIGHT_SCALE)
-            embedding_gradient = np.zeros_like(embeddings)
-            np.add.at(embedding_gradient, features, gradient[:, :, None] * weights)
-            step += 1
-            gradients = [embedding_gradient, gradient.sum(axis=(0, 1)), difference.T @ error]
-            for param, grad, first, second in zip(params, gradients, first_moments, second_moments):
-                grad = grad + 0.003 * param
-                first *= 0.9
-                first += 0.1 * grad
-                second *= 0.999
-                second += 0.001 * grad * grad
-                param -= 0.002 * (first / (1 - 0.9**step)) / (
-                    np.sqrt(second / (1 - 0.999**step)) + 1e-8
-                )
+            optimizer.update(gradients(features, weights, accumulator, difference, active_head,
+                                       error, params[0].shape))
 
         input_weights, bias_weights, output_weights = map(quantize, params)
         squared_error = 0
@@ -200,8 +228,7 @@ def train(paths, output, epochs, model):
     input_weights, bias_weights, output_weights = best_weights
     print(f"{len(training)} training and {len(held_out)} validation positions")
     print(f"Validation RMSE at epoch {best_epoch}: {best_rmse:.1f} (material-only baseline: {baseline:.1f})")
-    output.write_bytes(model.magic + bias_weights.tobytes() + input_weights[:-1].tobytes()
-                       + output_weights.tobytes())
+    output.write_bytes(weight_bytes(model, (input_weights, bias_weights, output_weights)))
 
 
 if __name__ == "__main__":

@@ -5,10 +5,10 @@
 
 #include "learn/batch/BatchLearning.hpp"
 #include "learn/util/LearningUtil.hpp"
+#include "learn/training_data/Bonanza.hpp"
 #include "search/eval/FeatureTemplates.hpp"
 #include "search/eval/Material.hpp"
 #include "search/Searcher.hpp"
-#include "core/move/MoveGenerator.hpp"
 #include "core/record/CsaReader.hpp"
 #include "core/record/SfenParser.hpp"
 #include "common/file_system/Directory.hpp"
@@ -41,15 +41,13 @@ std::string trainingDataPath(unsigned tn) {
   return oss.str();
 }
 
-CONSTEXPR_CONST int SearchWindow =  256;
-
 inline float gain() {
-  return 7.0f / SearchWindow;
+  return 7.0f / BonanzaSearchWindow;
 }
 
 inline float sigmoid(float x) {
-  if (x <= -SearchWindow) { return 0.0f; }
-  if (x >=  SearchWindow) { return 1.0f; }
+  if (x <= -BonanzaSearchWindow) { return 0.0f; }
+  if (x >=  BonanzaSearchWindow) { return 1.0f; }
   return 1.0 / (1.0 + std::exp(x * -gain()));
 }
 
@@ -282,79 +280,18 @@ void BatchLearning::generateTrainingData(GenTrDataThread& th,
                                          Position& pos,
                                          Move bestMove) {
   int depth = Searcher::Depth1Ply * config_.depth + Searcher::Depth1Ply / 2;
-  Score alpha;
-  Score beta;
-  struct Data {
-    Move move;
-    PV pv;
-  };
-  std::vector<Data> results;
-
-  {
-    Piece captured;
-    if (!pos.doMove(bestMove, captured)) {
-      LOG(error) << "an illegal move is detected: " << bestMove.toString(pos) << "\n"
-                 << pos.toString();
-      return;
-    }
-
-    th.searcher->search(pos,
-                        depth,
-                        -Score::mate(),
-                        Score::mate());
-    auto& result = th.searcher->getResult();
-
-    pos.undoMove(bestMove, captured);
-
-    if (result.score >= Score::mate() ||
-        result.score <= -Score::mate()) {
-      return;
-    }
-    alpha = -result.score - SearchWindow;
-    beta = -result.score + SearchWindow;
-    results.push_back({ bestMove, result.pv });
+  int failHigh;
+  std::vector<BonanzaLine> results;
+  if (!findBonanzaLines(pos, bestMove, *th.searcher, depth, results, failHigh)) {
+    LOG(error) << "an illegal move is detected: " << bestMove.toString(pos) << "\n"
+               << pos.toString();
+    return;
+  }
+  if (results.empty()) {
+    return;
   }
 
-  Moves moves;
-  auto cs = pos.getCheckState();
-  if (!isCheck(cs)) {
-    MoveGenerator::generateCaptures(pos, moves);
-    MoveGenerator::generateQuiets(pos, moves);
-  } else {
-    MoveGenerator::generateEvasions(pos, cs, moves);
-  }
-
-  for (auto& move : moves) {
-    if (move == bestMove) {
-      continue;
-    }
-
-    Piece captured;
-    if (!pos.doMove(move, captured)) {
-      continue;
-    }
-    th.searcher->search(pos,
-                        depth,
-                        -beta,
-                        -alpha);
-    pos.undoMove(move, captured);
-
-    auto& result = th.searcher->getResult();
-
-    // fail-low
-    if (-result.score <= alpha) {
-      continue;
-    }
-
-    // fail-high
-    if (-result.score >= beta) {
-      th.failLoss++;
-      continue;
-    }
-
-    results.push_back({ move, result.pv });
-  }
-
+  th.failLoss += failHigh;
   th.numberOfData++;
 
   if (results.size() == 1) {

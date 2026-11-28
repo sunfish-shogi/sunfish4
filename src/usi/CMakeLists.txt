@@ -26,11 +26,22 @@ target_link_libraries(sunfish_usi core)
 target_link_libraries(sunfish_usi common)
 target_link_libraries(sunfish_usi logger)
 
-# The distillation teacher uses the legacy positional evaluator.
-if(NOT SUNFISH_USE_NNUE AND NOT MATERIAL_LEARNING_ONLY)
+set(NNUE_RECORD_SOURCES
+    ../../tools/nnue/records.cpp
+    ../learn/training_data/TrainingData.cpp
+)
+
+if(SUNFISH_USE_NNUE)
+    add_executable(sunfish_nnue_bonanza_data EXCLUDE_FROM_ALL
+        ../../tools/nnue/bonanza_data.cpp
+        ../learn/training_data/Bonanza.cpp
+        ${NNUE_RECORD_SOURCES}
+    )
+    target_link_libraries(sunfish_nnue_bonanza_data search core common logger)
+elseif(NOT MATERIAL_LEARNING_ONLY)
     add_executable(sunfish_nnue_data EXCLUDE_FROM_ALL
         ../../tools/nnue/distill.cpp
-        ../learn/training_data/TrainingData.cpp
+        ${NNUE_RECORD_SOURCES}
     )
     target_link_libraries(sunfish_nnue_data search core common logger)
 endif()
