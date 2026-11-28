@@ -6,7 +6,8 @@ package_dir=out/wasm/sunfish4
 
 rm -rf "$build_dir" "$package_dir"
 emcmake cmake -S src/wasm -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
-  -DSUNFISH_USE_NNUE="${SUNFISH_USE_NNUE:-ON}"
+  -DSUNFISH_USE_NNUE="${SUNFISH_USE_NNUE:-ON}" \
+  -DSUNFISH_NNUE_MODEL="${SUNFISH_NNUE_MODEL:-KING_RELATIVE}"
 cmake --build "$build_dir" --parallel
 chmod a-x "$build_dir/sunfish4.wasm"
 

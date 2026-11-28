@@ -91,19 +91,19 @@ Register `sunfish_usi.exe` or `sunfish_usi` into the GUI application.
 
 ### NNUE Evaluation
 
-Select the evaluator at build time with `SUNFISH_USE_NNUE`, which defaults to
-`ON`. The engine requires its selected weights in the working directory. The
-NNUE build uses the bundled `nnue.bin`, and the legacy build uses a separately
-supplied `eval.bin`.
+Select the evaluator and its weights at build time. The default is the
+64-unit king-relative NNUE. The engine loads the selected weights from its
+working directory.
 
-```sh
-make usi                         # NNUE
-make usi SUNFISH_USE_NNUE=OFF     # Legacy evaluator
-```
+| Build | Weights |
+| --- | --- |
+| `make usi` | Bundled `nnue-king-relative.bin` |
+| `make usi SUNFISH_NNUE_MODEL=V1` | Bundled initial `nnue.bin` |
+| `make usi SUNFISH_USE_NNUE=OFF` | Separately supplied legacy `eval.bin` |
 
-For direct CMake builds, pass `-DSUNFISH_USE_NNUE=OFF` to select the legacy
-evaluator. See [`tools/nnue/README.md`](tools/nnue/README.md) for training
-instructions and the weight format.
+For direct CMake builds, pass `-DSUNFISH_NNUE_MODEL=V1` or
+`-DSUNFISH_USE_NNUE=OFF`. See [`tools/nnue/README.md`](tools/nnue/README.md)
+for training instructions and weight formats.
 
 ### Unit Tests
 
@@ -120,9 +120,10 @@ target in Docker with `emscripten/emsdk:6.0.6`.
 make wasm
 ```
 
-The package (`sunfish4.js`, `sunfish4.wasm`, `engine.json`, and `nnue.bin`)
-is written to `out/wasm/sunfish4/`. Place its contents together with
+The package in `out/wasm/sunfish4/` includes `sunfish4.js`, `sunfish4.wasm`,
+`engine.json`, and the selected NNUE weights. Place its contents together with
 a separately supplied `book.bin` in ShogiHome's `public/engines/sunfish4/`.
+Use `make wasm SUNFISH_NNUE_MODEL=V1` to package the initial NNUE.
 For a legacy build created with `make wasm SUNFISH_USE_NNUE=OFF`, also supply
 `eval.bin`. The wasm build requires a cross-origin-isolated ShogiHome environment and
 supports the `Threads` option from 1 through 4.

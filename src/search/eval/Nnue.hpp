@@ -12,16 +12,28 @@ namespace sunfish {
 class Nnue {
 public:
   enum {
+#if SUNFISH_NNUE_KING_RELATIVE
+    HiddenSize = 64,
+    BoardPieceTypes = 14,
+    RelativePieceTypes = BoardPieceTypes - 1,
+    RelativeDimension = 17,
+    HandCounts = 38,
+    BoardFeatures = 2 * BoardPieceTypes * Square::N,
+    RelativeFeatures = 2 * RelativePieceTypes * RelativeDimension * RelativeDimension,
+    FeatureCount = BoardFeatures + RelativeFeatures + 2 * HandCounts,
+#else
     HiddenSize = 32,
     SquareFeatures = 45,
     BoardFeatures = 2 * PieceNumber::TypeNum * SquareFeatures,
     FeatureCount = BoardFeatures + 2 * PieceNumber::HandNum,
+#endif
   };
 
   // Each side sees its own pieces as friendly and its home rank as rank 9.
   using Layer = std::array<int32_t, HiddenSize>;
   using Accumulator = std::array<Layer, 2>;
 
+  static const char* weightMagic();
   static std::unique_ptr<Nnue> load(std::istream& stream);
 
   Accumulator refresh(const Position& position) const;
@@ -35,8 +47,16 @@ private:
 
   using Weights = std::array<int8_t, HiddenSize>;
 
+  void clear();
+
+#if SUNFISH_NNUE_KING_RELATIVE
+  Layer refreshLayer(const Position& position, bool black) const;
+  void addBoard(Layer& layer, bool black, Square king, Piece piece, Square square, int delta) const;
+  void addHand(Layer& layer, bool friendly, PieceType type, int count, int delta) const;
+#else
   void addBoard(Accumulator& accumulator, Piece piece, Square square, int delta) const;
   void addHand(Accumulator& accumulator, bool black, PieceType type, int delta) const;
+#endif
   void addFeature(Layer& layer, int feature, int delta) const;
   int evaluate(const Layer& layer) const;
 

@@ -1,6 +1,19 @@
 # Common.cmake
 
 option(SUNFISH_USE_NNUE "Build with the NNUE positional evaluator" ON)
+set(SUNFISH_NNUE_MODEL "KING_RELATIVE" CACHE STRING "NNUE model to build")
+set_property(CACHE SUNFISH_NNUE_MODEL PROPERTY STRINGS KING_RELATIVE V1)
+if(SUNFISH_USE_NNUE AND "${SUNFISH_NNUE_MODEL}" STREQUAL "KING_RELATIVE")
+    set(SUNFISH_NNUE_KING_RELATIVE 1)
+    set(EVAL_WEIGHTS "nnue-king-relative.bin")
+elseif(SUNFISH_USE_NNUE AND "${SUNFISH_NNUE_MODEL}" STREQUAL "V1")
+    set(SUNFISH_NNUE_KING_RELATIVE 0)
+    set(EVAL_WEIGHTS "nnue.bin")
+elseif(SUNFISH_USE_NNUE)
+    message(FATAL_ERROR "SUNFISH_NNUE_MODEL must be KING_RELATIVE or V1")
+else()
+    set(EVAL_WEIGHTS "eval.bin")
+endif()
 
 if(WIN32)
     string(REPLACE "/MD" "/MT" CMAKE_C_FLAGS_DEBUG            "${CMAKE_C_FLAGS_DEBUG}")

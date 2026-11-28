@@ -9,11 +9,6 @@ set(CMAKE_VERBOSE_MAKEFILE ON)
 include(../Common.cmake)
 include_directories("..")
 
-if(SUNFISH_USE_NNUE)
-    set(EVAL_WEIGHTS "nnue.bin")
-else()
-    set(EVAL_WEIGHTS "eval.bin")
-endif()
 configure_file(engine.json.in engine.json @ONLY)
 
 add_subdirectory(../search "${CMAKE_CURRENT_BINARY_DIR}/search")
@@ -48,5 +43,5 @@ install(FILES
   DESTINATION .
 )
 if(SUNFISH_USE_NNUE)
-    install(FILES ../../nnue.bin DESTINATION .)
+    install(FILES "../../${EVAL_WEIGHTS}" DESTINATION .)
 endif()

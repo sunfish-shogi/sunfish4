@@ -2,6 +2,7 @@
 """Fit a small Sunfish4 NNUE to material-only self-play search scores."""
 
 import argparse
+from collections import namedtuple
 from pathlib import Path
 import re
 
@@ -11,50 +12,95 @@ import numpy as np
 PIECES = {piece: index for index, piece in enumerate(
     ("P", "L", "N", "S", "G", "B", "R", "K", "+P", "+L", "+N", "+S", "", "+B", "+R")
 )}
-HIDDEN = 32
-BOARD_FEATURES = 2 * 15 * 45
-FEATURES = BOARD_FEATURES + 14
+BOARD_TYPES = {piece: index for index, piece in enumerate(
+    piece for piece in PIECES if piece
+)}
+RELATIVE_TYPES = {piece: index for index, piece in enumerate(
+    piece for piece in BOARD_TYPES if piece != "K"
+)}
+HAND_OFFSETS = (0, 18, 22, 26, 30, 34, 36, 38)
+V1_BOARD_FEATURES = 2 * len(PIECES) * 45
+BOARD_FEATURES = 2 * len(BOARD_TYPES) * 81
+RELATIVE_FEATURES = 2 * len(RELATIVE_TYPES) * 17 * 17
 WEIGHT_SCALE = 32
 SCORE_SCALE = 128
 
 
-def encode(sfen):
+def parse_sfen(sfen):
     board, _, hand, _ = sfen.split()
-    indices = [[], []]
-    counts = []
+    pieces = []
     for rank, row in enumerate(board.split("/")):
         file = 0
         for token in re.findall(r"\+?[a-zA-Z]|[1-9]", row):
             if token.isdigit():
                 file += int(token)
                 continue
-            piece = PIECES[token.upper()]
-            owner = int(token.islower())
-            for side in range(2):
-                relative_rank = rank if side == 0 else 8 - rank
-                base = ((owner != side) * 15 + piece) * 45
-                indices[side].append(base + abs(file - 4) * 9 + relative_rank)
-            counts.append(1)
+            pieces.append((token.upper(), int(token.islower()), file, rank))
             file += 1
+    hands = [(PIECES[token.upper()], int(token.islower()), int(count or "1"))
+             for count, token in re.findall(r"(\d*)([a-zA-Z])", hand)]
+    return pieces, hands
 
-    for count, token in re.findall(r"(\d*)([a-zA-Z])", hand):
-        owner = int(token.islower())
+
+def encode_v1(sfen):
+    pieces, hands = parse_sfen(sfen)
+    indices = [[], []]
+    counts = [1] * len(pieces)
+    for piece, owner, file, rank in pieces:
         for side in range(2):
-            indices[side].append(BOARD_FEATURES + (owner != side) * 7 + PIECES[token.upper()])
-        counts.append(int(count or "1"))
+            relative_rank = rank if side == 0 else 8 - rank
+            base = ((owner != side) * len(PIECES) + PIECES[piece]) * 45
+            indices[side].append(base + abs(file - 4) * 9 + relative_rank)
+    for piece, owner, count in hands:
+        for side in range(2):
+            indices[side].append(V1_BOARD_FEATURES + (owner != side) * 7 + piece)
+        counts.append(count)
     return indices, counts
 
 
-def read_data(paths):
+def encode_king_relative(sfen):
+    pieces, hands = parse_sfen(sfen)
+    kings = {owner: (file, rank) for piece, owner, file, rank in pieces if piece == "K"}
+    indices = [[], []]
+    for side in range(2):
+        king_file, king_rank = kings[side]
+        for piece, owner, file, rank in pieces:
+            enemy = owner != side
+            square = file * 9 + rank
+            if side == 1:
+                square = 80 - square
+            base = (enemy * len(BOARD_TYPES) + BOARD_TYPES[piece]) * 81
+            indices[side].append(base + square)
+            if piece != "K":
+                direction = 1 if side == 0 else -1
+                dx = direction * (file - king_file) + 8
+                dy = direction * (rank - king_rank) + 8
+                relative_type = enemy * len(RELATIVE_TYPES) + RELATIVE_TYPES[piece]
+                indices[side].append(BOARD_FEATURES + (relative_type * 17 + dx) * 17 + dy)
+        for piece, owner, count in hands:
+            base = BOARD_FEATURES + RELATIVE_FEATURES + (owner != side) * HAND_OFFSETS[-1]
+            indices[side].extend(base + HAND_OFFSETS[piece] + i for i in range(count))
+    return indices, [1] * len(indices[0])
+
+
+Model = namedtuple("Model", "hidden features magic filename encode")
+MODELS = {
+    "V1": Model(32, V1_BOARD_FEATURES + 14, b"SF4NNUE1", "nnue.bin", encode_v1),
+    "KING_RELATIVE": Model(64, BOARD_FEATURES + RELATIVE_FEATURES + 2 * HAND_OFFSETS[-1],
+                           b"SF4NNUE2", "nnue-king-relative.bin", encode_king_relative),
+}
+
+
+def read_data(paths, model):
     samples = []
     for file_index, path in enumerate(paths):
         with path.open() as data:
             for line in data:
                 game, sfen, score = line.rstrip("\n").split("\t")
-                features, counts = encode(sfen)
+                features, counts = model.encode(sfen)
                 samples.append((features, counts, float(score), (int(game) + file_index) % 10 == 0))
     width = max(len(row[1]) for row in samples)
-    ids = np.full((len(samples), 2, width), FEATURES, dtype=np.int32)
+    ids = np.full((len(samples), 2, width), model.features, dtype=np.int32)
     counts = np.zeros((len(samples), width, 1), dtype=np.float32)
     labels = np.zeros(len(samples), dtype=np.float32)
     validation = np.zeros(len(samples), dtype=bool)
@@ -71,18 +117,18 @@ def quantize(weights):
     return np.rint(weights * WEIGHT_SCALE).clip(-128, 127).astype(np.int8)
 
 
-def train(paths, output, epochs):
-    ids, counts, labels, validation = read_data(paths)
+def train(paths, output, epochs, model):
+    ids, counts, labels, validation = read_data(paths, model)
     training = np.flatnonzero(~validation)
     held_out = np.flatnonzero(validation)
     if not training.size or not held_out.size:
         raise ValueError("Training and validation each need at least one game")
 
     random = np.random.default_rng(4)
-    embeddings = random.normal(0, 0.05, (FEATURES + 1, HIDDEN)).astype(np.float32)
+    embeddings = random.normal(0, 0.05, (model.features + 1, model.hidden)).astype(np.float32)
     embeddings[-1] = 0
-    bias = np.full(HIDDEN, 0.5, dtype=np.float32)
-    head = random.normal(0, 0.05, HIDDEN).astype(np.float32)
+    bias = np.full(model.hidden, 0.5, dtype=np.float32)
+    head = random.normal(0, 0.05, model.hidden).astype(np.float32)
     params = [embeddings, bias, head]
     first_moments = [np.zeros_like(param) for param in params]
     second_moments = [np.zeros_like(param) for param in params]
@@ -123,12 +169,15 @@ def train(paths, output, epochs):
                     np.sqrt(second / (1 - 0.999**step)) + 1e-8
                 )
 
-
         input_weights, bias_weights, output_weights = map(quantize, params)
-        hidden = ((input_weights[ids[held_out]].astype(np.int32) * counts[held_out, None])
-                  .sum(axis=2) + bias_weights).clip(0, 127)
-        predictions = np.trunc((hidden[:, 0] - hidden[:, 1]) @ output_weights / 8)
-        rmse = np.sqrt(np.mean((predictions - expected)**2))
+        squared_error = 0
+        for start in range(0, len(held_out), 256):
+            batch = held_out[start:start + 256]
+            hidden = ((input_weights[ids[batch]].astype(np.int32) * counts[batch, None])
+                      .sum(axis=2) + bias_weights).clip(0, 127)
+            predictions = np.trunc((hidden[:, 0] - hidden[:, 1]) @ output_weights / 8)
+            squared_error += np.square(predictions - labels[batch] * SCORE_SCALE).sum()
+        rmse = np.sqrt(squared_error / len(held_out))
         if rmse < best_rmse:
             best_rmse = rmse
             best_epoch = epoch + 1
@@ -137,16 +186,18 @@ def train(paths, output, epochs):
     input_weights, bias_weights, output_weights = best_weights
     print(f"{len(training)} training and {len(held_out)} validation positions")
     print(f"Validation RMSE at epoch {best_epoch}: {best_rmse:.1f} (material-only baseline: {baseline:.1f})")
-    output.write_bytes(b"SF4NNUE1" + bias_weights.tobytes() + input_weights[:-1].tobytes()
+    output.write_bytes(model.magic + bias_weights.tobytes() + input_weights[:-1].tobytes()
                        + output_weights.tobytes())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path, nargs="+")
-    parser.add_argument("--output", type=Path, default=Path("nnue.bin"))
+    parser.add_argument("--model", choices=MODELS, default="KING_RELATIVE")
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--epochs", type=int, default=20)
     args = parser.parse_args()
     if args.epochs < 1:
         parser.error("--epochs must be positive")
-    train(args.data, args.output, args.epochs)
+    model = MODELS[args.model]
+    train(args.data, args.output or Path(model.filename), args.epochs, model)

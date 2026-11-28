@@ -95,16 +95,16 @@ make usi
 
 ### NNUE 評価
 
-評価器はビルド時に `SUNFISH_USE_NNUE` で選びます。既定値は `ON` です。
-NNUE 版は同梱の `nnue.bin` を、従来版は別途用意した `eval.bin` を作業ディレクトリから
-読み込みます。選択した評価器の重みが必要です。
+評価器と重みはビルド時に選びます。既定は、自玉からの相対位置を使う64ユニットの
+NNUE 版です。エンジンは選んだモデルの重みを作業ディレクトリから読み込みます。
 
-```sh
-make usi                         # NNUE 版
-make usi SUNFISH_USE_NNUE=OFF     # 従来版
-```
+| ビルド | 重み |
+| --- | --- |
+| `make usi` | 同梱の `nnue-king-relative.bin` |
+| `make usi SUNFISH_NNUE_MODEL=V1` | 同梱の初版 `nnue.bin` |
+| `make usi SUNFISH_USE_NNUE=OFF` | 別途用意した従来版の `eval.bin` |
 
-CMake を直接使う場合は `-DSUNFISH_USE_NNUE=OFF` で従来版を選べます。
+CMake を直接使う場合は `-DSUNFISH_NNUE_MODEL=V1` または `-DSUNFISH_USE_NNUE=OFF` を指定します。
 学習方法とファイル形式は [`tools/nnue/README.md`](tools/nnue/README.md) を参照してください。
 
 ### ユニットテスト
@@ -122,9 +122,10 @@ WASM 版を Docker 上の `emscripten/emsdk:6.0.6` でビルドします。
 make wasm
 ```
 
-成果物 (`sunfish4.js`、`sunfish4.wasm`、`engine.json`、`nnue.bin`) は
+`sunfish4.js`、`sunfish4.wasm`、`engine.json` と、選択した NNUE の重みは
 `out/wasm/sunfish4/` に生成されます。このディレクトリの内容と、別途用意した
 `book.bin` を ShogiHome の `public/engines/sunfish4/` に配置してください。
+初版の NNUE を使う場合は `make wasm SUNFISH_NNUE_MODEL=V1` を実行します。
 `make wasm SUNFISH_USE_NNUE=OFF` で従来版をビルドした場合は、
 `eval.bin` も別途配置してください。
 wasm 版は pthread を使用するため、ShogiHome を cross-origin isolated な環境で

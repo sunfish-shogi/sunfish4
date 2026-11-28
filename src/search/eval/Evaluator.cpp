@@ -51,7 +51,7 @@ std::shared_ptr<Evaluator> Evaluator::sharedEvaluator() {
 
 const char* Evaluator::weightsFileName() {
 #if SUNFISH_USE_NNUE
-  return "nnue.bin";
+  return SUNFISH_NNUE_WEIGHTS_FILE;
 #else
   return EvalBin;
 #endif
@@ -88,7 +88,7 @@ bool Evaluator::loadNnue(std::istream& stream) {
 
 void Evaluator::initializeZero() {
 #if SUNFISH_USE_NNUE
-  nnue_ = Nnue{};
+  nnue_.clear();
 #elif !MATERIAL_LEARNING_ONLY
   memset(reinterpret_cast<void*>(&ofv_), 0, sizeof(ofv_));
 #endif

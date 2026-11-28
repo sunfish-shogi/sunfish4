@@ -9,7 +9,7 @@ using namespace sunfish;
 namespace {
 
 std::string testWeights() {
-  std::string bytes = "SF4NNUE1";
+  std::string bytes = Nnue::weightMagic();
   for (int i = 0; i < (Nnue::FeatureCount + 2) * Nnue::HiddenSize; ++i) {
     bytes.push_back(static_cast<char>((i * 13 + i / 19) % 23 - 9));
   }
@@ -22,26 +22,83 @@ TEST(NnueTest, testWeightsFormat) {
   auto bytes = testWeights();
   std::istringstream valid(bytes);
   std::istringstream badHeader("bad" + bytes.substr(3));
+  auto other = bytes;
+  other[7] = other[7] == '1' ? '2' : '1';
+  std::istringstream otherModel(other);
   std::istringstream truncated(bytes.substr(0, bytes.size() - 1));
   std::istringstream trailing(bytes + "x");
   ASSERT_TRUE(Nnue::load(valid) != nullptr);
   ASSERT_TRUE(Nnue::load(badHeader) == nullptr);
+  ASSERT_TRUE(Nnue::load(otherModel) == nullptr);
   ASSERT_TRUE(Nnue::load(truncated) == nullptr);
   ASSERT_TRUE(Nnue::load(trailing) == nullptr);
 }
 
-TEST(NnueTest, testSymmetry) {
+TEST(NnueTest, testPerspectiveSymmetry) {
   std::istringstream weights(testWeights());
   auto network = Nnue::load(weights);
-  Position original, mirrored, swapped;
+  Position original, swapped;
   ASSERT_TRUE(SfenParser::parsePosition("4k4/9/7p1/9/9/2P6/9/9/3K5 b 2Pr 1", original));
-  ASSERT_TRUE(SfenParser::parsePosition("4k4/9/1p7/9/9/6P2/9/9/5K3 b 2Pr 1", mirrored));
   ASSERT_TRUE(SfenParser::parsePosition("5k3/9/9/6p2/9/9/1P7/9/4K4 w R2p 1", swapped));
   auto acc = network->refresh(original);
   auto other = network->refresh(swapped);
+#if !SUNFISH_NNUE_KING_RELATIVE
+  Position mirrored;
+  ASSERT_TRUE(SfenParser::parsePosition("4k4/9/1p7/9/9/6P2/9/9/5K3 b 2Pr 1", mirrored));
   ASSERT_TRUE(acc == network->refresh(mirrored));
+#endif
   ASSERT_TRUE(acc[0] == other[1] && acc[1] == other[0]);
   ASSERT_EQ(network->evaluate(acc), -network->evaluate(other));
+}
+
+#if SUNFISH_NNUE_KING_RELATIVE
+TEST(NnueTest, testFeatureLayout) {
+  std::string bytes = Nnue::weightMagic();
+  const auto inputStart = bytes.size() + Nnue::HiddenSize;
+  bytes.resize(bytes.size() + (Nnue::FeatureCount + 2) * Nnue::HiddenSize, 0);
+  auto setWeight = [&](int row, char weight) {
+    bytes[inputStart + row * Nnue::HiddenSize] = weight;
+  };
+
+  // A Black rook on 1a. Black's king is on 1i and White's king on 9a.
+  setWeight(6 * 81 + 72, 1); // Black view sees a friendly rook at 1a.
+  setWeight((14 + 6) * 81 + 8, 2); // White view sees an enemy rook at 9i.
+  setWeight(2268 + (6 * 17 + 8) * 17, 3); // Offset (0, -8) in Black's view.
+  setWeight(2268 + ((13 + 6) * 17) * 17 + 8, 4); // Offset (-8, 0) in White's view.
+  const auto hands = 2268 + 2 * 13 * 17 * 17;
+  setWeight(hands, 5); // At least one friendly pawn.
+  setWeight(hands + 1, 6); // At least two friendly pawns.
+  setWeight(hands + 2, 100); // At least three friendly pawns.
+  setWeight(hands + 38, 7); // At least one enemy pawn.
+  setWeight(hands + 39, 8); // At least two enemy pawns.
+
+  std::istringstream weights(bytes);
+  auto network = Nnue::load(weights);
+  ASSERT_TRUE(network != nullptr);
+  Position position;
+  ASSERT_TRUE(SfenParser::parsePosition("k7R/9/9/9/9/9/9/9/8K w 2Pp 1", position));
+  const auto accumulator = network->refresh(position);
+  ASSERT_EQ(22, accumulator[0][0]);
+  ASSERT_EQ(26, accumulator[1][0]);
+}
+#endif
+
+TEST(NnueTest, testKingCapture) {
+  std::istringstream weights(testWeights());
+  auto network = Nnue::load(weights);
+  Position position;
+  ASSERT_TRUE(SfenParser::parsePosition("4k4/9/9/9/9/9/9/4+p4/4K4 b 2P 1", position));
+  const auto original = network->refresh(position);
+  auto accumulator = original;
+  Move move;
+  Piece captured;
+  ASSERT_TRUE(SfenParser::parseMove("5i5h", move));
+  ASSERT_TRUE(position.doMove(move, captured));
+  ASSERT_EQ(Piece::whiteTokin(), captured);
+  network->update(accumulator, position, move, captured);
+  ASSERT_TRUE(network->refresh(position) == accumulator);
+  position.undoMove(move, captured);
+  ASSERT_TRUE(network->refresh(position) == original);
 }
 
 TEST(NnueTest, testSearchAccumulator) {

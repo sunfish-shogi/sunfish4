@@ -6,11 +6,18 @@
 
 namespace sunfish {
 
+const char* Nnue::weightMagic() {
+#if SUNFISH_NNUE_KING_RELATIVE
+  return "SF4NNUE2";
+#else
+  return "SF4NNUE1";
+#endif
+}
+
 std::unique_ptr<Nnue> Nnue::load(std::istream& stream) {
-  const char magic[] = "SF4NNUE1";
-  char header[sizeof(magic) - 1];
+  char header[8];
   if (!stream.read(header, sizeof(header)) ||
-      std::memcmp(header, magic, sizeof(header)) != 0) {
+      std::memcmp(header, weightMagic(), sizeof(header)) != 0) {
     return nullptr;
   }
 
@@ -32,6 +39,117 @@ std::unique_ptr<Nnue> Nnue::load(std::istream& stream) {
   }
   return network;
 }
+
+void Nnue::clear() {
+  bias_.fill(0);
+  output_.fill(0);
+  for (auto& row : input_) {
+    row.fill(0);
+  }
+}
+
+#if SUNFISH_NNUE_KING_RELATIVE
+
+namespace {
+
+// Rows for pawn, lance, knight, silver, gold, bishop and rook, respectively.
+constexpr int HandOffsets[] = {0, 18, 22, 26, 30, 34, 36, Nnue::HandCounts};
+
+Square kingSquare(const Position& position, bool black) {
+  return black ? position.getBlackKingSquare() : position.getWhiteKingSquare();
+}
+
+} // namespace
+
+Nnue::Accumulator Nnue::refresh(const Position& position) const {
+  return {{refreshLayer(position, true), refreshLayer(position, false)}};
+}
+
+Nnue::Layer Nnue::refreshLayer(const Position& position, bool black) const {
+  Layer layer;
+  std::copy(bias_.begin(), bias_.end(), layer.begin());
+
+  const auto king = kingSquare(position, black);
+  auto occupied = position.getBOccupiedBitboard() | position.getWOccupiedBitboard();
+  BB_EACH(square, occupied) {
+    addBoard(layer, black, king, position.getPieceOnBoard(square), square, 1);
+  }
+  for (int i = 0; i < PieceNumber::HandNum; ++i) {
+    const PieceType type(i);
+    for (int count = 1; count <= position.getBlackHandPieceCount(type); ++count) {
+      addHand(layer, black, type, count, 1);
+    }
+    for (int count = 1; count <= position.getWhiteHandPieceCount(type); ++count) {
+      addHand(layer, !black, type, count, 1);
+    }
+  }
+  return layer;
+}
+
+void Nnue::update(Accumulator& accumulator, const Position& position,
+                  Move move, Piece captured) const {
+  // The caller has already applied the legal move.
+  const auto piece = position.getPieceOnBoard(move.to());
+  const bool blackMoved = piece.isBlack();
+  const auto& hand = blackMoved ? position.getBlackHand() : position.getWhiteHand();
+
+  for (int side = 0; side < 2; ++side) {
+    const bool black = side == 0;
+    const bool friendly = black == blackMoved;
+    auto& layer = accumulator[side];
+    if (friendly && piece.type() == PieceType::king()) {
+      // Only the moving king's own view has a new origin for relative features.
+      layer = refreshLayer(position, black);
+      continue;
+    }
+
+    const auto king = kingSquare(position, black);
+    if (move.isDrop()) {
+      const auto type = move.droppingPieceType();
+      addHand(layer, friendly, type, hand.get(type) + 1, -1);
+    } else {
+      const auto before = move.isPromotion() ? piece.unpromote() : piece;
+      addBoard(layer, black, king, before, move.from(), -1);
+      if (!captured.isEmpty()) {
+        addBoard(layer, black, king, captured, move.to(), -1);
+        const auto type = captured.hand();
+        addHand(layer, friendly, type, hand.get(type), 1);
+      }
+    }
+    addBoard(layer, black, king, piece, move.to(), 1);
+  }
+}
+
+void Nnue::addBoard(Layer& layer, bool black, Square king, Piece piece,
+                    Square square, int delta) const {
+  const int rawType = piece.type().raw();
+  const int type = rawType - (rawType >= PieceNumber::Horse); // Skip the unused type slot.
+  const bool enemy = piece.isBlack() != black;
+  const auto oriented = black ? square : square.psym();
+  const int board = (enemy * BoardPieceTypes + type) * Square::N + oriented.raw();
+  addFeature(layer, board, delta);
+
+  if (rawType == PieceNumber::King || !king.isValid()) {
+    return;
+  }
+  const auto orientedKing = black ? king : king.psym();
+  const int dx = orientedKing.getFile() - oriented.getFile() + 8;
+  const int dy = oriented.getRank() - orientedKing.getRank() + 8;
+  const int relativeType = type - (rawType > PieceNumber::King);
+  const int relative = ((enemy * RelativePieceTypes + relativeType) * RelativeDimension + dx)
+                       * RelativeDimension + dy;
+  addFeature(layer, BoardFeatures + relative, delta);
+}
+
+void Nnue::addHand(Layer& layer, bool friendly, PieceType type, int count, int delta) const {
+  const int row = HandOffsets[type.raw()] + count - 1;
+  if (count > 0 && row < HandOffsets[type.raw() + 1]) {
+    const int base = BoardFeatures + RelativeFeatures + (friendly ? 0 : HandCounts);
+    addFeature(layer, base + row, delta);
+  }
+}
+
+#else // SUNFISH_NNUE_KING_RELATIVE
 
 Nnue::Accumulator Nnue::refresh(const Position& position) const {
   Accumulator accumulator;
@@ -89,6 +207,8 @@ void Nnue::addHand(Accumulator& accumulator, bool black, PieceType type, int del
   addFeature(accumulator[black ? 0 : 1], friendly, delta);
   addFeature(accumulator[black ? 1 : 0], enemy, delta);
 }
+
+#endif // SUNFISH_NNUE_KING_RELATIVE
 
 void Nnue::addFeature(Layer& layer, int feature, int delta) const {
   const auto& weights = input_[feature];

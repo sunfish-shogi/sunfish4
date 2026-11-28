@@ -22,6 +22,7 @@
 !/kifu/**/*.csa
 !LICENSE.txt
 !/nnue.bin
+!/nnue-king-relative.bin
 
 # CMake
 !CMakeLists.txt
