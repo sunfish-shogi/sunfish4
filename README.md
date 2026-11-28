@@ -95,10 +95,17 @@ make usi
 
 ### NNUE 評価
 
-USI・CSA エンジンは、作業ディレクトリの `nnue.bin` を優先して読み込みます。
-初版の重みはリポジトリに同梱しています。ファイルがない場合や形式が不正な場合は、
-従来の `eval.bin` を読み込みます。学習方法とファイル形式は
-[`tools/nnue/README.md`](tools/nnue/README.md) を参照してください。
+評価器はビルド時に `SUNFISH_USE_NNUE` で選びます。既定値は `ON` です。
+NNUE 版は同梱の `nnue.bin` を、従来版は別途用意した `eval.bin` を作業ディレクトリから
+読み込みます。選択した評価器の重みが必要です。
+
+```sh
+make usi                         # NNUE 版
+make usi SUNFISH_USE_NNUE=OFF     # 従来版
+```
+
+CMake を直接使う場合は `-DSUNFISH_USE_NNUE=OFF` で従来版を選べます。
+学習方法とファイル形式は [`tools/nnue/README.md`](tools/nnue/README.md) を参照してください。
 
 ### ユニットテスト
 
@@ -118,9 +125,10 @@ make wasm
 成果物 (`sunfish4.js`、`sunfish4.wasm`、`engine.json`、`nnue.bin`) は
 `out/wasm/sunfish4/` に生成されます。このディレクトリの内容と、別途用意した
 `book.bin` を ShogiHome の `public/engines/sunfish4/` に配置してください。
-wasm 版は pthread を使用する
-ため、ShogiHome を cross-origin isolated な環境で実行する必要があります。`Threads` は
-1～4 の範囲で指定できます。
+`make wasm SUNFISH_USE_NNUE=OFF` で従来版をビルドした場合は、
+`eval.bin` も別途配置してください。
+wasm 版は pthread を使用するため、ShogiHome を cross-origin isolated な環境で
+実行する必要があります。`Threads` は 1～4 の範囲で指定できます。
 
 ### 実験
 

@@ -30,6 +30,7 @@ public:
   int evaluate(const Accumulator& accumulator) const;
 
 private:
+  friend class Evaluator;
   Nnue() = default;
 
   using Weights = std::array<int8_t, HiddenSize>;

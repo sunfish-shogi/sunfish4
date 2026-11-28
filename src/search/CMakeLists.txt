@@ -4,13 +4,8 @@ add_library(search STATIC
     eval/EvalCache.hpp
     eval/Evaluator.cpp
     eval/Evaluator.hpp
-    eval/FeatureTemplates.hpp
-    eval/FeatureVector.cpp
-    eval/FeatureVector.hpp
     eval/Material.cpp
     eval/Material.hpp
-    eval/Nnue.cpp
-    eval/Nnue.hpp
     eval/Score.hpp
     history/History.hpp
     mate/Mate.cpp
@@ -48,3 +43,11 @@ add_library(search STATIC
     tt/TTSlots.hpp
     util/SearchUtil.hpp
 )
+
+target_compile_definitions(search PUBLIC SUNFISH_USE_NNUE=$<BOOL:${SUNFISH_USE_NNUE}>)
+
+if(SUNFISH_USE_NNUE)
+    target_sources(search PRIVATE eval/Nnue.cpp eval/Nnue.hpp)
+else()
+    target_sources(search PRIVATE eval/FeatureTemplates.hpp eval/FeatureVector.cpp eval/FeatureVector.hpp)
+endif()

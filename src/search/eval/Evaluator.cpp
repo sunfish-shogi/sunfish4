@@ -4,7 +4,9 @@
  */
 
 #include "search/eval/Evaluator.hpp"
+#if !SUNFISH_USE_NNUE
 #include "search/eval/FeatureTemplates.hpp"
+#endif
 #include "search/eval/Material.hpp"
 #include "logger/Logger.hpp"
 #include <algorithm>
@@ -12,19 +14,22 @@
 #include <mutex>
 #include <memory>
 #include <cstring>
-#include <utility>
 
 namespace {
 
-const char* const EvalBin = "eval.bin"; // optimized
-const char* const EvalExBin = "eval-ex.bin"; // expanded
+using sunfish::Score;
 
 CONSTEXPR_CONST Score EnteringKing = 1000;
+#if SUNFISH_USE_NNUE
 constexpr int NnueScoreLimit = Score::Mate - 256;
 
 Score boundedNnueScore(int score) {
   return static_cast<Score::RawType>(std::max(-NnueScoreLimit, std::min(NnueScoreLimit, score)));
 }
+#else
+const char* const EvalBin = "eval.bin"; // optimized
+const char* const EvalExBin = "eval-ex.bin"; // expanded
+#endif
 
 } // namespace
 
@@ -44,57 +49,54 @@ std::shared_ptr<Evaluator> Evaluator::sharedEvaluator() {
   return sptr;
 }
 
-Evaluator::Evaluator(InitType type) {
-#if !MATERIAL_LEARNING_ONLY
-  if (type == InitType::Default) {
-    std::ifstream file("nnue.bin", std::ios::binary);
-    if (file) {
-      if (loadNnue(file)) {
-        return;
-      }
-      LOG(warning) << "invalid NNUE weights: nnue.bin";
-    }
-  }
-#endif // !MATERIAL_LEARNING_ONLY
-
-  switch (type) {
-  case InitType::Default:
-  case InitType::EvalBin:
-    if (!load(*this)) {
-      initializeZero();
-    }
-    break;
-
-  case InitType::Zero:
-    initializeZero();
-    break;
-  }
+const char* Evaluator::weightsFileName() {
+#if SUNFISH_USE_NNUE
+  return "nnue.bin";
+#else
+  return EvalBin;
+#endif
 }
 
-#if !MATERIAL_LEARNING_ONLY
+Evaluator::Evaluator(InitType type) {
+  if (type == InitType::Default) {
+#if SUNFISH_USE_NNUE
+    std::ifstream file(weightsFileName(), std::ios::binary);
+    if (loadNnue(file)) {
+      return;
+    }
+    LOG(warning) << "failed to load: " << weightsFileName();
+#else
+    if (load(*this)) {
+      return;
+    }
+#endif
+  }
+  initializeZero();
+}
+
+#if SUNFISH_USE_NNUE
 bool Evaluator::loadNnue(std::istream& stream) {
   auto network = Nnue::load(stream);
   if (!network) {
     return false;
   }
-  nnue_ = std::move(network);
+  nnue_ = *network;
   onChanged(DataSourceType::Nnue);
   return true;
 }
-#endif // !MATERIAL_LEARNING_ONLY
+#endif
 
 void Evaluator::initializeZero() {
-#if !MATERIAL_LEARNING_ONLY
+#if SUNFISH_USE_NNUE
+  nnue_ = Nnue{};
+#elif !MATERIAL_LEARNING_ONLY
   memset(reinterpret_cast<void*>(&ofv_), 0, sizeof(ofv_));
-#endif // !MATERIAL_LEARNING_ONLY
+#endif
   onChanged(DataSourceType::Zero);
 }
 
 void Evaluator::onChanged(DataSourceType dataSourceType) {
   cache_.clear();
-  if (dataSourceType != DataSourceType::Nnue) {
-    nnue_.reset();
-  }
   dataSourceType_ = dataSourceType;
 }
 
@@ -181,34 +183,37 @@ Score Evaluator::calculateMaterialScoreDiff(Score score,
 }
 
 Score Evaluator::calculatePositionalScore(const Position& position) {
-#if !MATERIAL_LEARNING_ONLY
-  if (nnue_) {
-    return boundedNnueScore(nnue_->evaluate(nnue_->refresh(position)));
-  }
+#if SUNFISH_USE_NNUE
+  return boundedNnueScore(nnue_.evaluate(nnue_.refresh(position)));
+#elif !MATERIAL_LEARNING_ONLY
   int32_t score = operate<FeatureOperationType::Evaluate>
                          (ofv_, position, 0);
   return static_cast<Score::RawType>(score / positionalScoreScale());
-#else // !MATERIAL_LEARNING_ONLY
+#else
   return 0;
 #endif
 }
 
+#if SUNFISH_USE_NNUE
 Score Evaluator::calculateTotalScore(Score materialScore,
                                      const Position& position,
                                      const Nnue::Accumulator* accumulator) {
+#else
+Score Evaluator::calculateTotalScore(Score materialScore, const Position& position) {
+#endif
   Score score;
   if (cache_.check(position.getHash(), score)) {
     return score;
   }
 
-  if (nnue_) {
-    const int positionalScore = accumulator ? nnue_->evaluate(*accumulator)
-                                            : nnue_->evaluate(nnue_->refresh(position));
-    // Keep static scores outside the range reserved for mate distances.
-    score = boundedNnueScore(materialScore.raw() + positionalScore);
-  } else {
-    score = materialScore + calculatePositionalScore(position);
-  }
+#if SUNFISH_USE_NNUE
+  const int positionalScore = accumulator ? nnue_.evaluate(*accumulator)
+                                          : nnue_.evaluate(nnue_.refresh(position));
+  // Keep static scores outside the range reserved for mate distances.
+  score = boundedNnueScore(materialScore.raw() + positionalScore);
+#else
+  score = materialScore + calculatePositionalScore(position);
+#endif
 
   cache_.entry(position.getHash(), score);
 
@@ -239,6 +244,7 @@ Score Evaluator::estimateScore(Score score,
   return score;
 }
 
+#if !SUNFISH_USE_NNUE
 bool load(const char* path, Evaluator::FVType& fv) {
   std::ifstream file(path, std::ios::in | std::ios::binary);
   if (!file) {
@@ -248,8 +254,7 @@ bool load(const char* path, Evaluator::FVType& fv) {
 
   char ver[32] = { 0 };
   uint8_t len;
-  file.read(reinterpret_cast<char*>(&len), sizeof(len));
-  if (len >= sizeof(ver)) {
+  if (!file.read(reinterpret_cast<char*>(&len), sizeof(len)) || len >= sizeof(ver)) {
     LOG(warning) << "invalid feature vector version";
     file.close();
     return false;
@@ -287,8 +292,7 @@ bool load(const char* path, Evaluator::OFVType& ofv) {
 
   char ver[32] = { 0 };
   uint8_t len;
-  file.read(reinterpret_cast<char*>(&len), sizeof(len));
-  if (len >= sizeof(ver)) {
+  if (!file.read(reinterpret_cast<char*>(&len), sizeof(len)) || len >= sizeof(ver)) {
     LOG(warning) << "invalid feature vector version";
     file.close();
     return false;
@@ -384,5 +388,6 @@ bool save(const char* path, const Evaluator::OFVType& ofv) {
 bool save(const Evaluator::OFVType& ofv) {
   return save(EvalBin, ofv);
 }
+#endif // !SUNFISH_USE_NNUE
 
 } // namespace sunfish

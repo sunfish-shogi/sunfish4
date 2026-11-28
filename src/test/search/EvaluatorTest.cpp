@@ -20,6 +20,7 @@ Evaluator g_eval(Evaluator::InitType::Zero);
 
 } // namespace
 
+#if !SUNFISH_USE_NNUE && !MATERIAL_LEARNING_ONLY
 TEST_BEFORE(EvaluatorTest) {
   Random r;
   auto fv = std::unique_ptr<Evaluator::FVType>(new Evaluator::FVType);
@@ -116,6 +117,8 @@ TEST(EvaluatorTest, testSymmetry) {
     ASSERT_EQ(score, score2);
   }
 }
+
+#endif
 
 TEST(EvaluatorTest, testMaterial) {
   {
@@ -581,6 +584,7 @@ TEST(EvaluatorTest, testDiff) {
   }
 }
 
+#if !SUNFISH_USE_NNUE
 TEST(EvaluatorTest, testSymmetrize) {
   auto fv = std::unique_ptr<Evaluator::FVType>(new Evaluator::FVType);
   each(*fv, [](int16_t& v) {
@@ -593,6 +597,8 @@ TEST(EvaluatorTest, testSymmetrize) {
     ASSERT_TRUE(v == 1 || v == 2);
   });
 }
+
+#endif
 
 TEST(EvaluatorTest, testDataSourceType) {
   std::ostringstream oss;

@@ -9,6 +9,13 @@ set(CMAKE_VERBOSE_MAKEFILE ON)
 include(../Common.cmake)
 include_directories("..")
 
+if(SUNFISH_USE_NNUE)
+    set(EVAL_WEIGHTS "nnue.bin")
+else()
+    set(EVAL_WEIGHTS "eval.bin")
+endif()
+configure_file(engine.json.in engine.json @ONLY)
+
 add_subdirectory(../search "${CMAKE_CURRENT_BINARY_DIR}/search")
 add_subdirectory(../book "${CMAKE_CURRENT_BINARY_DIR}/book")
 add_subdirectory(../core "${CMAKE_CURRENT_BINARY_DIR}/core")
@@ -33,3 +40,13 @@ target_link_options(sunfish4 PRIVATE
   "-sEXPORTED_FUNCTIONS=_usi_command,_malloc,_free"
   "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,FS"
 )
+
+install(FILES
+  "${CMAKE_CURRENT_BINARY_DIR}/sunfish4.js"
+  "${CMAKE_CURRENT_BINARY_DIR}/sunfish4.wasm"
+  "${CMAKE_CURRENT_BINARY_DIR}/engine.json"
+  DESTINATION .
+)
+if(SUNFISH_USE_NNUE)
+    install(FILES ../../nnue.bin DESTINATION .)
+endif()

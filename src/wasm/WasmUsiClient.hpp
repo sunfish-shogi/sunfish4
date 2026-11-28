@@ -30,6 +30,7 @@ public:
   void command(const std::string& line);
 
 #ifdef SUNFISH_WASM_TEST
+  explicit WasmUsiClient(std::shared_ptr<Evaluator> evaluator);
   void setBeforeBestmoveHook(std::function<void()> hook);
   void waitForSearchForTest();
 #endif

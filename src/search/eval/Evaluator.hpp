@@ -10,29 +10,35 @@
 #include "core/base/Piece.hpp"
 #include "core/move/Move.hpp"
 #include "core/position/Position.hpp"
-#include "search/eval/FeatureVector.hpp"
 #include "search/eval/EvalCache.hpp"
 #include "search/eval/Score.hpp"
+#if SUNFISH_USE_NNUE
 #include "search/eval/Nnue.hpp"
+#else
+#include "search/eval/FeatureVector.hpp"
+#endif
 #include <memory>
 #include <cstdint>
 
 namespace sunfish {
 
+#if !SUNFISH_USE_NNUE
 inline int32_t positionalScoreScale() {
   return 32;
 }
+#endif
 
 class Evaluator {
 public:
 
+#if !SUNFISH_USE_NNUE
   using FVType = FeatureVector<int16_t>;
   using OFVType = OptimizedFeatureVector<int16_t>;
+#endif
 
   enum class InitType {
-    EvalBin,
-    Zero,
     Default,
+    Zero,
   };
 
   enum class DataSourceType {
@@ -43,6 +49,8 @@ public:
   };
 
   static std::shared_ptr<Evaluator> sharedEvaluator();
+
+  static const char* weightsFileName();
 
   Evaluator(InitType type);
 
@@ -57,27 +65,31 @@ public:
                                    Move move,
                                    Piece captured) const;
 
-  const Nnue* nnue() const {
-    return nnue_.get();
-  }
-
   Score calculatePositionalScore(const Position& position);
 
+#if SUNFISH_USE_NNUE
   Score calculateTotalScore(Score materialScore,
                             const Position& position,
                             const Nnue::Accumulator* accumulator = nullptr);
+
+  const Nnue& nnue() const {
+    return nnue_;
+  }
+
+  bool loadNnue(std::istream& stream);
+#else
+  Score calculateTotalScore(Score materialScore, const Position& position);
+#endif
 
   Score estimateScore(Score score,
                       const Position& position,
                       Move move);
 
-#if !MATERIAL_LEARNING_ONLY
-  bool loadNnue(std::istream& stream);
-
+#if !SUNFISH_USE_NNUE && !MATERIAL_LEARNING_ONLY
   OFVType& ofv() {
     return ofv_;
   }
-#endif // !MATERIAL_LEARNING_ONLY
+#endif
 
   DataSourceType dataSourceType() const {
     return dataSourceType_;
@@ -87,15 +99,17 @@ private:
 
   EvalCache cache_;
 
-#if !MATERIAL_LEARNING_ONLY
+#if SUNFISH_USE_NNUE
+  Nnue nnue_;
+#elif !MATERIAL_LEARNING_ONLY
   OFVType ofv_;
-#endif // !MATERIAL_LEARNING_ONLY
+#endif
 
-  std::unique_ptr<Nnue> nnue_;
   DataSourceType dataSourceType_;
 
 };
 
+#if !SUNFISH_USE_NNUE
 bool load(const char* path, Evaluator::FVType& fv);
 
 bool load(Evaluator::FVType& fv);
@@ -115,6 +129,7 @@ bool save(const Evaluator::FVType& fv);
 bool save(const char* path, const Evaluator::OFVType& ofv);
 
 bool save(const Evaluator::OFVType& ofv);
+#endif
 
 inline std::ostream& operator<<(std::ostream& os, const Evaluator::DataSourceType dataSourceType) {
   switch (dataSourceType) {

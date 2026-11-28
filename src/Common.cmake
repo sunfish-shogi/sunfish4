@@ -1,5 +1,7 @@
 # Common.cmake
 
+option(SUNFISH_USE_NNUE "Build with the NNUE positional evaluator" ON)
+
 if(WIN32)
     string(REPLACE "/MD" "/MT" CMAKE_C_FLAGS_DEBUG            "${CMAKE_C_FLAGS_DEBUG}")
     string(REPLACE "/MD" "/MT" CMAKE_C_FLAGS_MINSIZEREL       "${CMAKE_C_FLAGS_MINSIZEREL}")

@@ -73,9 +73,11 @@ void UsiClient::ready() {
         auto evaluator = Evaluator::sharedEvaluator();
         auto dataSourceType = evaluator->dataSourceType();
         if (dataSourceType == Evaluator::DataSourceType::Zero) {
-          LOG(error) << "Invalid data source type: " << dataSourceType;
-          LOG(error) << "Failed to load nnue.bin or eval.bin.";
-          exit(1);
+          const auto* weights = Evaluator::weightsFileName();
+          LOG(error) << "Failed to load: " << weights;
+          send("info", "string", "failed to load", weights);
+          // The receiver may still be blocked reading stdin.
+          std::_Exit(EXIT_FAILURE);
         }
         LOG(info) << "Evaluation source: " << dataSourceType;
         searcher_.reset(new Searcher(evaluator));

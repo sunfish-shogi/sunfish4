@@ -53,7 +53,9 @@ using GenPhase = GenPhase_::Type;
 struct Node {
   Zobrist::Type hash;
   Score materialScore;
+#if SUNFISH_USE_NNUE
   Nnue::Accumulator nnueAccumulator{};
+#endif
   Score score;
   CheckState checkState;
   bool isHistorical;

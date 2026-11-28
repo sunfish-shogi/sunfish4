@@ -3,6 +3,9 @@ MKDIR:=mkdir
 LN:=ln
 FIND:=find
 
+SUNFISH_USE_NNUE ?= ON
+EVAL_CMAKE_FLAGS := -DSUNFISH_USE_NNUE=$(SUNFISH_USE_NNUE)
+
 COV:=gcov
 PROF:=gprof
 
@@ -58,7 +61,7 @@ all: test expt bm ln csa usi tools dev
 .PHONY: expt
 expt:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release $(PROJ_ROOT)/src/expt
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release $(EVAL_CMAKE_FLAGS) $(PROJ_ROOT)/src/expt
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_EXPT) $(SUNFISH_EXPT)
 
@@ -70,7 +73,7 @@ solve:
 .PHONY: expt-prof
 expt-prof:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release -D PROFILE=ON $(PROJ_ROOT)/src/expt
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release -D PROFILE=ON $(EVAL_CMAKE_FLAGS) $(PROJ_ROOT)/src/expt
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_EXPT) $(SUNFISH_EXPT)
 
@@ -97,7 +100,7 @@ prof1:
 .PHONY: test
 test:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Debug $(PROJ_ROOT)/src/test
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Debug $(EVAL_CMAKE_FLAGS) $(PROJ_ROOT)/src/test
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_TEST) $(SUNFISH_TEST)
 	$(FIND) $(BUILD_DIR)/$@ -name '*.gcda' | xargs $(RM)
@@ -109,62 +112,62 @@ endif
 .PHONY: bm
 bm:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release $(PROJ_ROOT)/src/benchmark
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release $(EVAL_CMAKE_FLAGS) $(PROJ_ROOT)/src/benchmark
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_BM) $(SUNFISH_BM)
 
 .PHONY: ln
 ln:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release -D LEARNING=ON $(PROJ_ROOT)/src/learn
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release -DSUNFISH_USE_NNUE=OFF -D LEARNING=ON $(PROJ_ROOT)/src/learn
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_LN) $(SUNFISH_LN)
 
 .PHONY: ln-mat
 ln-mat:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release -D LEARNING=ON -D MATERIAL_LEARNING=ON $(PROJ_ROOT)/src/learn
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release -DSUNFISH_USE_NNUE=OFF -D LEARNING=ON -D MATERIAL_LEARNING=ON $(PROJ_ROOT)/src/learn
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_LN) $(SUNFISH_LN)
 
 .PHONY: ln-mat-only
 ln-mat-only:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release -D LEARNING=ON -D MATERIAL_LEARNING_ONLY=ON $(PROJ_ROOT)/src/learn
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release -DSUNFISH_USE_NNUE=OFF -D LEARNING=ON -D MATERIAL_LEARNING_ONLY=ON $(PROJ_ROOT)/src/learn
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_LN) $(SUNFISH_LN)
 
 .PHONY: csa
 csa:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release $(PROJ_ROOT)/src/csa
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release $(EVAL_CMAKE_FLAGS) $(PROJ_ROOT)/src/csa
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_CSA) $(SUNFISH_CSA)
 
 .PHONY: csa-debug
 csa-debug:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=RelWithDebInfo $(PROJ_ROOT)/src/csa
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=RelWithDebInfo $(EVAL_CMAKE_FLAGS) $(PROJ_ROOT)/src/csa
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_CSA) $(SUNFISH_CSA)
 
 .PHONY: usi
 usi:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release $(PROJ_ROOT)/src/usi
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=Release $(EVAL_CMAKE_FLAGS) $(PROJ_ROOT)/src/usi
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_USI) $(SUNFISH_USI)
 
 .PHONY: usi-debug
 usi-debug:
 	$(MKDIR) -p $(BUILD_DIR)/$@ 2> /dev/null
-	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=RelWithDebInfo $(PROJ_ROOT)/src/usi
+	cd $(BUILD_DIR)/$@ && $(CMAKE) -D CMAKE_BUILD_TYPE=RelWithDebInfo $(EVAL_CMAKE_FLAGS) $(PROJ_ROOT)/src/usi
 	cd $(BUILD_DIR)/$@ && $(MAKE)
 	$(LN) -s -f $(BUILD_DIR)/$@/$(SUNFISH_USI) $(SUNFISH_USI)
 
 .PHONY: wasm
 wasm:
-	tools/build-wasm.sh
+	SUNFISH_USE_NNUE="$(SUNFISH_USE_NNUE)" tools/build-wasm.sh
 
 .PHONY: tools
 tools:

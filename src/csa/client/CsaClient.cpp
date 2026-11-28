@@ -82,10 +82,8 @@ bool CsaClient::start() {
 
   if (!searcher_) {
     auto evaluator = Evaluator::sharedEvaluator();
-    auto dataSourceType = evaluator->dataSourceType();
-    if (dataSourceType == Evaluator::DataSourceType::Zero) {
-      LOG(error) << "Invalid data source type: " << dataSourceType;
-      LOG(error) << "Failed to load nnue.bin or eval.bin.";
+    if (evaluator->dataSourceType() == Evaluator::DataSourceType::Zero) {
+      LOG(error) << "Failed to load: " << Evaluator::weightsFileName();
       return false;
     }
     searcher_.reset(new Searcher(evaluator));

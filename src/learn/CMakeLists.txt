@@ -4,6 +4,11 @@ project(sunfish_ln CXX)
 
 set(CMAKE_VERBOSE_MAKEFILE ON)
 
+option(SUNFISH_USE_NNUE "Build with the NNUE positional evaluator" OFF)
+if(SUNFISH_USE_NNUE)
+    message(FATAL_ERROR "The legacy learning tool requires -DSUNFISH_USE_NNUE=OFF")
+endif()
+
 include(../Common.cmake)
 
 include_directories("..")

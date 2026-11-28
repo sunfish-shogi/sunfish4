@@ -44,13 +44,12 @@ TEST(NnueTest, testSymmetry) {
   ASSERT_EQ(network->evaluate(acc), -network->evaluate(other));
 }
 
-#if !MATERIAL_LEARNING_ONLY
 TEST(NnueTest, testSearchAccumulator) {
   auto evaluator = std::unique_ptr<Evaluator>(new Evaluator(Evaluator::InitType::Zero));
   std::istringstream weights(testWeights());
   ASSERT_TRUE(evaluator->loadNnue(weights));
   ASSERT_TRUE(evaluator->dataSourceType() == Evaluator::DataSourceType::Nnue);
-  const auto& network = *evaluator->nnue();
+  const auto& network = evaluator->nnue();
 
   // A pawn captures a promoted silver while promoting. White drops a pawn,
   // then Black drops the captured silver from a hand that already held one.
@@ -98,9 +97,8 @@ TEST(NnueTest, testSearchAccumulator) {
 
   std::istringstream invalid("invalid");
   ASSERT_FALSE(evaluator->loadNnue(invalid));
-  ASSERT_TRUE(evaluator->nnue() == &network);
+  ASSERT_TRUE(root == network.refresh(position));
   evaluator->initializeZero();
-  ASSERT_TRUE(evaluator->nnue() == nullptr);
+  ASSERT_TRUE(evaluator->dataSourceType() == Evaluator::DataSourceType::Zero);
   ASSERT_EQ(Score::zero(), evaluator->calculatePositionalScore(position));
 }
-#endif

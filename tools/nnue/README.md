@@ -16,11 +16,11 @@ The engine source and bundled weights are covered by [the MIT License](../../LIC
 From the repository root, with CMake, a C++ compiler, Python and NumPy:
 
 ```sh
-cmake -S src/usi -B out/build/usi -DCMAKE_BUILD_TYPE=Release
-cmake --build out/build/usi --target sunfish_nnue_data
+cmake -S src/usi -B out/build/nnue-data -DCMAKE_BUILD_TYPE=Release -DSUNFISH_USE_NNUE=OFF
+cmake --build out/build/nnue-data --target sunfish_nnue_data
 mkdir -p out/build/nnue
 for seed in 4 5 6; do
-  out/build/usi/sunfish_nnue_data 80 "$seed" > "out/build/nnue/selfplay-$seed.tsv"
+  out/build/nnue-data/sunfish_nnue_data 80 "$seed" > "out/build/nnue/selfplay-$seed.tsv"
 done
 python tools/nnue/train.py out/build/nnue/selfplay-{4,5,6}.tsv
 ```

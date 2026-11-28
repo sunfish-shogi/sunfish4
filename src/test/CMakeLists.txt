@@ -34,11 +34,9 @@ add_executable(sunfish_test
     core/SquareTest.cpp
     Main.cpp
     search/EvaluatorTest.cpp
-    search/FeatureVectorTest.cpp
     search/History.cpp
     search/MaterialTest.cpp
     search/MateTest.cpp
-    search/NnueTest.cpp
     search/ScoreTest.cpp
     search/SCRDetectorTest.cpp
     search/SEETest.cpp
@@ -50,6 +48,12 @@ add_executable(sunfish_test
     ../wasm/WasmUsiClient.cpp
     Test.hpp
 )
+
+if(SUNFISH_USE_NNUE)
+    target_sources(sunfish_test PRIVATE search/NnueTest.cpp)
+else()
+    target_sources(sunfish_test PRIVATE search/FeatureVectorTest.cpp)
+endif()
 
 target_compile_definitions(sunfish_test PRIVATE SUNFISH_WASM_TEST=1)
 

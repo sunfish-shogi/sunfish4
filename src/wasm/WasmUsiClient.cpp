@@ -143,6 +143,13 @@ WasmUsiClient::WasmUsiClient() :
   numberOfThreads_(1) {
 }
 
+#ifdef SUNFISH_WASM_TEST
+WasmUsiClient::WasmUsiClient(std::shared_ptr<Evaluator> evaluator) : WasmUsiClient() {
+  searcher_.reset(new Searcher(std::move(evaluator)));
+  searcher_->setHandler(this);
+}
+#endif
+
 WasmUsiClient::~WasmUsiClient() {
   terminated_ = true;
   stop(false);
@@ -240,7 +247,12 @@ void WasmUsiClient::ready() {
     initialized_ = true;
   }
   if (!searcher_) {
-    searcher_.reset(new Searcher());
+    auto evaluator = Evaluator::sharedEvaluator();
+    if (evaluator->dataSourceType() == Evaluator::DataSourceType::Zero) {
+      output(std::string("info string failed to load ") + Evaluator::weightsFileName());
+      return;
+    }
+    searcher_.reset(new Searcher(std::move(evaluator)));
     searcher_->setHandler(this);
   } else {
     searcher_->clean();

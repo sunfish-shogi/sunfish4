@@ -33,7 +33,8 @@ private:
 };
 
 std::unique_ptr<WasmUsiClient> createClient() {
-  std::unique_ptr<WasmUsiClient> client(new WasmUsiClient());
+  auto evaluator = std::make_shared<Evaluator>(Evaluator::InitType::Zero);
+  std::unique_ptr<WasmUsiClient> client(new WasmUsiClient(evaluator));
   client->command("setoption name UseBook value false");
   client->command("isready");
   return client;
