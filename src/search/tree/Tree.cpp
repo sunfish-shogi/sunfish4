@@ -63,6 +63,9 @@ void initializeTree(Tree& tree,
   initializeSearchInfo(tree.info);
 
   tree.nodes[0].materialScore = eval.calculateMaterialScore(tree.position);
+  if (const auto* nnue = eval.nnue()) {
+    tree.nodes[0].nnueAccumulator = nnue->refresh(position);
+  }
   tree.nodes[0].score = Score::invalid();
   tree.nodes[0].killerMove1 = Move::none();
   tree.nodes[0].killerMove2 = Move::none();
@@ -177,6 +180,10 @@ bool doMove(Tree& tree, Move& move, Evaluator& eval, TT& tt) {
                                                             tree.position,
                                                             move,
                                                             node.captured);
+  if (const auto* nnue = eval.nnue()) {
+    childNode.nnueAccumulator = node.nnueAccumulator;
+    nnue->update(childNode.nnueAccumulator, tree.position, move, node.captured);
+  }
   childNode.score = Score::invalid();
 
   return true;
@@ -211,6 +218,8 @@ void doNullMove(Tree& tree, TT& tt) {
 
   auto& childNode = tree.nodes[tree.ply];
   childNode.materialScore = node.materialScore;
+  // A null move changes only the turn. Accumulators use a fixed color order.
+  childNode.nnueAccumulator = node.nnueAccumulator;
   childNode.score = node.score;
 }
 
@@ -226,7 +235,8 @@ Score calculateStandPat(Tree& tree,
 
   if (node.score == Score::invalid()) {
     node.score = eval.calculateTotalScore(node.materialScore,
-                                          tree.position);
+                                          tree.position,
+                                          &node.nnueAccumulator);
   }
 
   if (tree.position.getTurn() == Turn::Black) {

@@ -9,6 +9,8 @@ add_library(search STATIC
     eval/FeatureVector.hpp
     eval/Material.cpp
     eval/Material.hpp
+    eval/Nnue.cpp
+    eval/Nnue.hpp
     eval/Score.hpp
     history/History.hpp
     mate/Mate.cpp

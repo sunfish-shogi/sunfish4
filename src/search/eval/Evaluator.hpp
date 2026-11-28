@@ -13,6 +13,7 @@
 #include "search/eval/FeatureVector.hpp"
 #include "search/eval/EvalCache.hpp"
 #include "search/eval/Score.hpp"
+#include "search/eval/Nnue.hpp"
 #include <memory>
 #include <cstdint>
 
@@ -31,12 +32,14 @@ public:
   enum class InitType {
     EvalBin,
     Zero,
+    Default,
   };
 
   enum class DataSourceType {
     EvalBin,
     Zero,
     Custom,
+    Nnue,
   };
 
   static std::shared_ptr<Evaluator> sharedEvaluator();
@@ -54,16 +57,23 @@ public:
                                    Move move,
                                    Piece captured) const;
 
+  const Nnue* nnue() const {
+    return nnue_.get();
+  }
+
   Score calculatePositionalScore(const Position& position);
 
   Score calculateTotalScore(Score materialScore,
-                            const Position& position);
+                            const Position& position,
+                            const Nnue::Accumulator* accumulator = nullptr);
 
   Score estimateScore(Score score,
                       const Position& position,
                       Move move);
 
 #if !MATERIAL_LEARNING_ONLY
+  bool loadNnue(std::istream& stream);
+
   OFVType& ofv() {
     return ofv_;
   }
@@ -81,6 +91,7 @@ private:
   OFVType ofv_;
 #endif // !MATERIAL_LEARNING_ONLY
 
+  std::unique_ptr<Nnue> nnue_;
   DataSourceType dataSourceType_;
 
 };
@@ -115,6 +126,9 @@ inline std::ostream& operator<<(std::ostream& os, const Evaluator::DataSourceTyp
     break;
   case Evaluator::DataSourceType::Custom:
     os << "Custom";
+    break;
+  case Evaluator::DataSourceType::Nnue:
+    os << "NNUE";
     break;
   default:
     os << static_cast<int>(dataSourceType);

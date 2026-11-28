@@ -6,7 +6,7 @@
   "author": "Kubo, Ryosuke",
   "requiresCrossOriginIsolation": true,
   "dataFiles": [
-    { "url": "eval.bin", "path": "/eval.bin" },
+    { "url": "nnue.bin", "path": "/nnue.bin" },
     { "url": "book.bin", "path": "/book.bin" }
   ],
   "options": [

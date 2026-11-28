@@ -93,6 +93,13 @@ make usi
 
 `sunfish_usi.exe` または `sunfish_usi` を GUI アプリケーションに登録します。
 
+### NNUE 評価
+
+USI・CSA エンジンは、作業ディレクトリの `nnue.bin` を優先して読み込みます。
+初版の重みはリポジトリに同梱しています。ファイルがない場合や形式が不正な場合は、
+従来の `eval.bin` を読み込みます。学習方法とファイル形式は
+[`tools/nnue/README.md`](tools/nnue/README.md) を参照してください。
+
 ### ユニットテスト
 
 ```
@@ -108,10 +115,10 @@ WASM 版を Docker 上の `emscripten/emsdk:6.0.6` でビルドします。
 make wasm
 ```
 
-成果物 (`sunfish4.js`、`sunfish4.wasm`、`engine.json`) は
+成果物 (`sunfish4.js`、`sunfish4.wasm`、`engine.json`、`nnue.bin`) は
 `out/wasm/sunfish4/` に生成されます。このディレクトリの内容と、別途用意した
-`eval.bin` および `book.bin` を ShogiHome の `public/engines/sunfish4/` に配置して
-ください。データファイルはビルド成果物へコピーされません。wasm 版は pthread を使用する
+`book.bin` を ShogiHome の `public/engines/sunfish4/` に配置してください。
+wasm 版は pthread を使用する
 ため、ShogiHome を cross-origin isolated な環境で実行する必要があります。`Threads` は
 1～4 の範囲で指定できます。
 

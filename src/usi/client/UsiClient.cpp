@@ -70,13 +70,15 @@ void UsiClient::ready() {
 
     if (command == "isready") {
       if (!searcher_) {
-        auto dataSourceType = Evaluator::sharedEvaluator()->dataSourceType();
-        if (dataSourceType != Evaluator::DataSourceType::EvalBin) {
+        auto evaluator = Evaluator::sharedEvaluator();
+        auto dataSourceType = evaluator->dataSourceType();
+        if (dataSourceType == Evaluator::DataSourceType::Zero) {
           LOG(error) << "Invalid data source type: " << dataSourceType;
-          LOG(error) << "Failed to read eval.bin.";
+          LOG(error) << "Failed to load nnue.bin or eval.bin.";
           exit(1);
         }
-        searcher_.reset(new Searcher(Evaluator::sharedEvaluator()));
+        LOG(info) << "Evaluation source: " << dataSourceType;
+        searcher_.reset(new Searcher(evaluator));
         searcher_->setHandler(this);
       } else {
         searcher_->clean();

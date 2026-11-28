@@ -11,6 +11,6 @@ chmod a-x "$build_dir/sunfish4.wasm"
 
 mkdir -p "$package_dir"
 cp "$build_dir/sunfish4.js" "$build_dir/sunfish4.wasm" "$package_dir/"
-cp src/wasm/engine.json "$package_dir/"
+cp src/wasm/engine.json nnue.bin "$package_dir/"
 
 echo "Wasm engine package: $package_dir"

@@ -25,3 +25,7 @@ target_link_libraries(sunfish_usi book)
 target_link_libraries(sunfish_usi core)
 target_link_libraries(sunfish_usi common)
 target_link_libraries(sunfish_usi logger)
+
+# Optional self-play data generator for the small NNUE.
+add_executable(sunfish_nnue_data EXCLUDE_FROM_ALL ../../tools/nnue/selfplay.cpp)
+target_link_libraries(sunfish_nnue_data search core common logger)

@@ -81,13 +81,14 @@ bool CsaClient::start() {
   book_.load();
 
   if (!searcher_) {
-    auto dataSourceType = Evaluator::sharedEvaluator()->dataSourceType();
-    if (dataSourceType != Evaluator::DataSourceType::EvalBin) {
+    auto evaluator = Evaluator::sharedEvaluator();
+    auto dataSourceType = evaluator->dataSourceType();
+    if (dataSourceType == Evaluator::DataSourceType::Zero) {
       LOG(error) << "Invalid data source type: " << dataSourceType;
-      LOG(error) << "Failed to read eval.bin.";
+      LOG(error) << "Failed to load nnue.bin or eval.bin.";
       return false;
     }
-    searcher_.reset(new Searcher(Evaluator::sharedEvaluator()));
+    searcher_.reset(new Searcher(evaluator));
     searcher_->setHandler(this);
   }
   searcher_->setHandler(this);

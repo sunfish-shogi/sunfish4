@@ -7,10 +7,12 @@
 #include "search/eval/FeatureTemplates.hpp"
 #include "search/eval/Material.hpp"
 #include "logger/Logger.hpp"
+#include <algorithm>
 #include <fstream>
 #include <mutex>
 #include <memory>
 #include <cstring>
+#include <utility>
 
 namespace {
 
@@ -18,6 +20,11 @@ const char* const EvalBin = "eval.bin"; // optimized
 const char* const EvalExBin = "eval-ex.bin"; // expanded
 
 CONSTEXPR_CONST Score EnteringKing = 1000;
+constexpr int NnueScoreLimit = Score::Mate - 256;
+
+Score boundedNnueScore(int score) {
+  return static_cast<Score::RawType>(std::max(-NnueScoreLimit, std::min(NnueScoreLimit, score)));
+}
 
 } // namespace
 
@@ -30,7 +37,7 @@ std::shared_ptr<Evaluator> Evaluator::sharedEvaluator() {
   std::lock_guard<std::mutex> lock(mutex);
   std::shared_ptr<Evaluator> sptr = wptr.lock();
   if (!sptr) {
-    sptr = std::make_shared<Evaluator>(InitType::EvalBin);
+    sptr = std::make_shared<Evaluator>(InitType::Default);
     wptr = sptr;
   }
 
@@ -38,7 +45,20 @@ std::shared_ptr<Evaluator> Evaluator::sharedEvaluator() {
 }
 
 Evaluator::Evaluator(InitType type) {
+#if !MATERIAL_LEARNING_ONLY
+  if (type == InitType::Default) {
+    std::ifstream file("nnue.bin", std::ios::binary);
+    if (file) {
+      if (loadNnue(file)) {
+        return;
+      }
+      LOG(warning) << "invalid NNUE weights: nnue.bin";
+    }
+  }
+#endif // !MATERIAL_LEARNING_ONLY
+
   switch (type) {
+  case InitType::Default:
   case InitType::EvalBin:
     if (!load(*this)) {
       initializeZero();
@@ -51,6 +71,18 @@ Evaluator::Evaluator(InitType type) {
   }
 }
 
+#if !MATERIAL_LEARNING_ONLY
+bool Evaluator::loadNnue(std::istream& stream) {
+  auto network = Nnue::load(stream);
+  if (!network) {
+    return false;
+  }
+  nnue_ = std::move(network);
+  onChanged(DataSourceType::Nnue);
+  return true;
+}
+#endif // !MATERIAL_LEARNING_ONLY
+
 void Evaluator::initializeZero() {
 #if !MATERIAL_LEARNING_ONLY
   memset(reinterpret_cast<void*>(&ofv_), 0, sizeof(ofv_));
@@ -60,6 +92,9 @@ void Evaluator::initializeZero() {
 
 void Evaluator::onChanged(DataSourceType dataSourceType) {
   cache_.clear();
+  if (dataSourceType != DataSourceType::Nnue) {
+    nnue_.reset();
+  }
   dataSourceType_ = dataSourceType;
 }
 
@@ -147,6 +182,9 @@ Score Evaluator::calculateMaterialScoreDiff(Score score,
 
 Score Evaluator::calculatePositionalScore(const Position& position) {
 #if !MATERIAL_LEARNING_ONLY
+  if (nnue_) {
+    return boundedNnueScore(nnue_->evaluate(nnue_->refresh(position)));
+  }
   int32_t score = operate<FeatureOperationType::Evaluate>
                          (ofv_, position, 0);
   return static_cast<Score::RawType>(score / positionalScoreScale());
@@ -156,14 +194,21 @@ Score Evaluator::calculatePositionalScore(const Position& position) {
 }
 
 Score Evaluator::calculateTotalScore(Score materialScore,
-                                     const Position& position) {
+                                     const Position& position,
+                                     const Nnue::Accumulator* accumulator) {
   Score score;
   if (cache_.check(position.getHash(), score)) {
     return score;
   }
 
-  auto positionalScore = calculatePositionalScore(position);
-  score = materialScore + positionalScore;
+  if (nnue_) {
+    const int positionalScore = accumulator ? nnue_->evaluate(*accumulator)
+                                            : nnue_->evaluate(nnue_->refresh(position));
+    // Keep static scores outside the range reserved for mate distances.
+    score = boundedNnueScore(materialScore.raw() + positionalScore);
+  } else {
+    score = materialScore + calculatePositionalScore(position);
+  }
 
   cache_.entry(position.getHash(), score);
 

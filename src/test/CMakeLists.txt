@@ -38,6 +38,7 @@ add_executable(sunfish_test
     search/History.cpp
     search/MaterialTest.cpp
     search/MateTest.cpp
+    search/NnueTest.cpp
     search/ScoreTest.cpp
     search/SCRDetectorTest.cpp
     search/SEETest.cpp
