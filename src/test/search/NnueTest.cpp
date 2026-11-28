@@ -22,14 +22,19 @@ TEST(NnueTest, testWeightsFormat) {
   auto bytes = testWeights();
   std::istringstream valid(bytes);
   std::istringstream badHeader("bad" + bytes.substr(3));
-  auto other = bytes;
-  other[7] = other[7] == '1' ? '2' : '1';
-  std::istringstream otherModel(other);
   std::istringstream truncated(bytes.substr(0, bytes.size() - 1));
   std::istringstream trailing(bytes + "x");
   ASSERT_TRUE(Nnue::load(valid) != nullptr);
   ASSERT_TRUE(Nnue::load(badHeader) == nullptr);
-  ASSERT_TRUE(Nnue::load(otherModel) == nullptr);
+  for (char version : {'1', '2', '3'}) {
+    if (version == bytes[7]) {
+      continue;
+    }
+    auto other = bytes;
+    other[7] = version;
+    std::istringstream otherModel(other);
+    ASSERT_TRUE(Nnue::load(otherModel) == nullptr);
+  }
   ASSERT_TRUE(Nnue::load(truncated) == nullptr);
   ASSERT_TRUE(Nnue::load(trailing) == nullptr);
 }

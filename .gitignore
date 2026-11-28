@@ -23,6 +23,7 @@
 !LICENSE.txt
 !/nnue.bin
 !/nnue-king-relative.bin
+!/nnue-king-relative-128.bin
 
 # CMake
 !CMakeLists.txt

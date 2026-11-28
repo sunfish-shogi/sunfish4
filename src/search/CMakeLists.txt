@@ -47,7 +47,10 @@ add_library(search STATIC
 target_compile_definitions(search PUBLIC SUNFISH_USE_NNUE=$<BOOL:${SUNFISH_USE_NNUE}>)
 
 if(SUNFISH_USE_NNUE)
-    target_compile_definitions(search PUBLIC SUNFISH_NNUE_KING_RELATIVE=${SUNFISH_NNUE_KING_RELATIVE})
+    target_compile_definitions(search PUBLIC
+        SUNFISH_NNUE_KING_RELATIVE=${SUNFISH_NNUE_KING_RELATIVE}
+        SUNFISH_NNUE_HIDDEN_SIZE=${SUNFISH_NNUE_HIDDEN_SIZE}
+    )
     target_compile_definitions(search PRIVATE SUNFISH_NNUE_WEIGHTS_FILE="${EVAL_WEIGHTS}")
     target_sources(search PRIVATE eval/Nnue.cpp eval/Nnue.hpp)
 else()

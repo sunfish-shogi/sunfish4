@@ -12,8 +12,8 @@ namespace sunfish {
 class Nnue {
 public:
   enum {
+    HiddenSize = SUNFISH_NNUE_HIDDEN_SIZE,
 #if SUNFISH_NNUE_KING_RELATIVE
-    HiddenSize = 64,
     BoardPieceTypes = 14,
     RelativePieceTypes = BoardPieceTypes - 1,
     RelativeDimension = 17,
@@ -22,7 +22,6 @@ public:
     RelativeFeatures = 2 * RelativePieceTypes * RelativeDimension * RelativeDimension,
     FeatureCount = BoardFeatures + RelativeFeatures + 2 * HandCounts,
 #else
-    HiddenSize = 32,
     SquareFeatures = 45,
     BoardFeatures = 2 * PieceNumber::TypeNum * SquareFeatures,
     FeatureCount = BoardFeatures + 2 * PieceNumber::HandNum,

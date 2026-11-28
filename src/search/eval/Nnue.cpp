@@ -7,7 +7,9 @@
 namespace sunfish {
 
 const char* Nnue::weightMagic() {
-#if SUNFISH_NNUE_KING_RELATIVE
+#if SUNFISH_NNUE_HIDDEN_SIZE == 128
+  return "SF4NNUE3";
+#elif SUNFISH_NNUE_KING_RELATIVE
   return "SF4NNUE2";
 #else
   return "SF4NNUE1";

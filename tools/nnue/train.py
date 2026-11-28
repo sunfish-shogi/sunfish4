@@ -22,6 +22,7 @@ HAND_OFFSETS = (0, 18, 22, 26, 30, 34, 36, 38)
 V1_BOARD_FEATURES = 2 * len(PIECES) * 45
 BOARD_FEATURES = 2 * len(BOARD_TYPES) * 81
 RELATIVE_FEATURES = 2 * len(RELATIVE_TYPES) * 17 * 17
+KING_RELATIVE_FEATURES = BOARD_FEATURES + RELATIVE_FEATURES + 2 * HAND_OFFSETS[-1]
 WEIGHT_SCALE = 32
 SCORE_SCALE = 128
 DATA_HEADER = "# Sunfish4 NNUE distillation v1"
@@ -87,8 +88,10 @@ def encode_king_relative(sfen):
 Model = namedtuple("Model", "hidden features magic filename encode")
 MODELS = {
     "V1": Model(32, V1_BOARD_FEATURES + 14, b"SF4NNUE1", "nnue.bin", encode_v1),
-    "KING_RELATIVE": Model(64, BOARD_FEATURES + RELATIVE_FEATURES + 2 * HAND_OFFSETS[-1],
-                           b"SF4NNUE2", "nnue-king-relative.bin", encode_king_relative),
+    "KING_RELATIVE": Model(64, KING_RELATIVE_FEATURES, b"SF4NNUE2",
+                           "nnue-king-relative.bin", encode_king_relative),
+    "KING_RELATIVE_128": Model(128, KING_RELATIVE_FEATURES, b"SF4NNUE3",
+                               "nnue-king-relative-128.bin", encode_king_relative),
 }
 
 
@@ -204,7 +207,7 @@ def train(paths, output, epochs, model):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path, nargs="+")
-    parser.add_argument("--model", choices=MODELS, default="KING_RELATIVE")
+    parser.add_argument("--model", choices=MODELS, default="KING_RELATIVE_128")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--epochs", type=int, default=20)
     args = parser.parse_args()

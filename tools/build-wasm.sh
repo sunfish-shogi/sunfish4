@@ -6,7 +6,7 @@ repo_root=$(cd "$(dirname "$0")/.." && pwd)
 docker run --rm \
   --user "$(id -u):$(id -g)" \
   -e SUNFISH_USE_NNUE="${SUNFISH_USE_NNUE:-ON}" \
-  -e SUNFISH_NNUE_MODEL="${SUNFISH_NNUE_MODEL:-KING_RELATIVE}" \
+  -e SUNFISH_NNUE_MODEL="${SUNFISH_NNUE_MODEL:-KING_RELATIVE_128}" \
   -e HOME=/tmp \
   -v "$repo_root:/src" \
   -w /src \
