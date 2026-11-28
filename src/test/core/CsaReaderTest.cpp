@@ -35,11 +35,11 @@ TEST(CsaReaderTest, testRead) {
       "+7776FU\n"
       "-3334FU\n"
       "+2726FU\n"
-      "-2288UM\n";
+      "-2288UM"; // Keep the last move when the file has no trailing newline.
     std::istringstream iss(src);
     Record record;
     RecordInfo ri;
-    CsaReader::read(iss, record, &ri);
+    ASSERT_TRUE(CsaReader::read(iss, record, &ri));
 
     ASSERT_EQ(
       "P1-KY-KE-GI-KI-OU-KI-GI-KE-KY\n"

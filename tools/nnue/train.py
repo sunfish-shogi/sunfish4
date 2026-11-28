@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fit a small Sunfish4 NNUE to material-only self-play search scores."""
+"""Distill Sunfish4 legacy positional scores into an NNUE model."""
 
 import argparse
 from collections import namedtuple
@@ -24,6 +24,7 @@ BOARD_FEATURES = 2 * len(BOARD_TYPES) * 81
 RELATIVE_FEATURES = 2 * len(RELATIVE_TYPES) * 17 * 17
 WEIGHT_SCALE = 32
 SCORE_SCALE = 128
+DATA_HEADER = "# Sunfish4 NNUE distillation v1"
 
 
 def parse_sfen(sfen):
@@ -94,11 +95,21 @@ MODELS = {
 def read_data(paths, model):
     samples = []
     for file_index, path in enumerate(paths):
-        with path.open() as data:
-            for line in data:
-                game, sfen, score = line.rstrip("\n").split("\t")
-                features, counts = model.encode(sfen)
-                samples.append((features, counts, float(score), (int(game) + file_index) % 10 == 0))
+        with path.open(encoding="utf-8") as data:
+            if data.readline().rstrip("\n") != DATA_HEADER:
+                raise ValueError(f"{path}: expected a dataset from sunfish_nnue_data")
+            for line_number, line in enumerate(data, start=2):
+                try:
+                    game, sfen, score = line.rstrip("\n").split("\t")
+                    game, score = int(game), int(score)
+                    if game < 0 or not -32768 <= score <= 32767:
+                        raise ValueError("Game ID or score out of range")
+                    features, counts = model.encode(sfen)
+                    samples.append((features, counts, score, (game + file_index) % 10 == 0))
+                except (KeyError, ValueError) as error:
+                    raise ValueError(f"{path}:{line_number}: invalid distillation row") from error
+    if not samples:
+        raise ValueError("No positions in the distillation dataset")
     width = max(len(row[1]) for row in samples)
     ids = np.full((len(samples), 2, width), model.features, dtype=np.int32)
     counts = np.zeros((len(samples), width, 1), dtype=np.float32)
@@ -108,7 +119,7 @@ def read_data(paths, model):
         size = len(multiplicities)
         ids[index, :, :size] = features
         counts[index, :size, 0] = multiplicities
-        labels[index] = np.clip(score, -384, 384) / SCORE_SCALE
+        labels[index] = score / SCORE_SCALE
         validation[index] = held_out
     return ids, counts, labels, validation
 
@@ -200,4 +211,7 @@ if __name__ == "__main__":
     if args.epochs < 1:
         parser.error("--epochs must be positive")
     model = MODELS[args.model]
-    train(args.data, args.output or Path(model.filename), args.epochs, model)
+    try:
+        train(args.data, args.output or Path(model.filename), args.epochs, model)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{error}\n")

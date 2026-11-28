@@ -26,6 +26,11 @@ target_link_libraries(sunfish_usi core)
 target_link_libraries(sunfish_usi common)
 target_link_libraries(sunfish_usi logger)
 
-# Optional self-play data generator for the small NNUE.
-add_executable(sunfish_nnue_data EXCLUDE_FROM_ALL ../../tools/nnue/selfplay.cpp)
-target_link_libraries(sunfish_nnue_data search core common logger)
+# The distillation teacher uses the legacy positional evaluator.
+if(NOT SUNFISH_USE_NNUE AND NOT MATERIAL_LEARNING_ONLY)
+    add_executable(sunfish_nnue_data EXCLUDE_FROM_ALL
+        ../../tools/nnue/distill.cpp
+        ../learn/training_data/TrainingData.cpp
+    )
+    target_link_libraries(sunfish_nnue_data search core common logger)
+endif()

@@ -49,9 +49,14 @@ public:
 
   bool read(Record& record);
 
+  bool failed() const {
+    return failed_;
+  }
+
 private:
 
   std::ifstream file_;
+  bool failed_ = false;
 
 };
 

@@ -26,18 +26,7 @@ enum InputStatus {
 template <class T>
 InputStatus forEach(std::istream& is, T&& f) {
   std::string buffer;
-  while (true) {
-    getline(is, buffer);
-
-    if (is.eof()) {
-      return InputStatus::Eof;
-    }
-
-    if (is.fail()) {
-      LOG(error) << "file I/O error";
-      return InputStatus::Error;
-    }
-
+  while (std::getline(is, buffer)) {
     auto lines = StringUtil::split(buffer, ',');
 
     for (const auto& line : lines) {
@@ -47,6 +36,12 @@ InputStatus forEach(std::istream& is, T&& f) {
       }
     }
   }
+
+  if (is.eof() && !is.bad()) {
+    return InputStatus::Eof;
+  }
+  LOG(error) << "file I/O error";
+  return InputStatus::Error;
 }
 
 } // namespace

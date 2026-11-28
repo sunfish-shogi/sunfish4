@@ -43,26 +43,40 @@ the center (0–4), and rank relative to the perspective (1–9). The 14 hand
 rows follow relative owner and raw hand piece type. Each active board row is
 added once, and each hand row is multiplied by the count.
 
-## Reproducing the bundled weights
+## Distilling the legacy evaluator
 
-The generator runs Sunfish4's material-only search at depth 2 after seeded
-random openings. It records Black-relative search scores minus static
-material scores. Both sets of weights use only positions from this generator
-and are covered by [the MIT License](../../LICENSE.txt).
+The teacher is Sunfish4's legacy evaluator with a compatible optimized
+`eval.bin`, such as the one in the [v0.1.3 release](https://github.com/sunfish-shogi/sunfish4/releases/tag/v0.1.3).
+The data tool accepts Sunfish4 batch-learning `.dat` files and individual
+CSA game records. It replays each record and labels the starting position
+and each subsequent position with the teacher's static positional score
+from Black's perspective. The score excludes material because the engine
+adds its material score at runtime.
 
 From the repository root, with CMake, a C++ compiler, Python and NumPy:
 
 ```sh
-cmake -S src/usi -B out/build/nnue-data -DCMAKE_BUILD_TYPE=Release -DSUNFISH_USE_NNUE=OFF
-cmake --build out/build/nnue-data --target sunfish_nnue_data
-mkdir -p out/build/nnue
-for seed in 4 5 6 7 8 9; do
-  out/build/nnue-data/sunfish_nnue_data 80 "$seed" > "out/build/nnue/selfplay-$seed.tsv"
-done
-python tools/nnue/train.py --epochs 12 out/build/nnue/selfplay-{4,5,6,7,8,9}.tsv
-python tools/nnue/train.py --model V1 out/build/nnue/selfplay-{4,5,6}.tsv
+cmake -S src/usi -B out/build/nnue-distill -DCMAKE_BUILD_TYPE=Release -DSUNFISH_USE_NNUE=OFF
+cmake --build out/build/nnue-distill --target sunfish_nnue_data
+
+out/build/nnue-distill/sunfish_nnue_data /path/to/eval.bin kifu/learn/training10.dat \
+  > out/build/nnue-distill/teacher.tsv &&
+python tools/nnue/train.py --output out/build/nnue-distill/nnue-king-relative.bin \
+  out/build/nnue-distill/teacher.tsv
 ```
 
-The trainer holds out entire games and exports the epoch with the lowest
-quantized validation error. This measures agreement with the shallow search
-scores. Playing strength needs a separate match.
+For CSA input, pass the records directly, for example `kifu/learn/pro10/*.csa`.
+Use either original CSA records or their converted `.dat` file for a given
+corpus to avoid duplicating games. The small bundled sample is suitable for
+checking the training pipeline.
+
+The TSV starts with `# Sunfish4 NNUE distillation v1`. Each following row
+contains a game ID, SFEN, and an integer score. The trainer preserves the
+teacher scores, holds out entire games, and exports the epoch with the
+lowest quantized validation RMSE. Use `--model V1` to train the original
+layout. To try trained weights, place the file under the selected model's
+filename in the engine's working directory.
+
+The weights currently bundled with the repository predate the distillation
+pipeline. See [the MIT License](../../LICENSE.txt) for the engine and
+bundled weights.

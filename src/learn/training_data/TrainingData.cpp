@@ -96,22 +96,27 @@ TrainingDataReader::~TrainingDataReader() {
 }
 
 bool TrainingDataReader::open(const char* path) {
+  failed_ = false;
   file_.open(path, std::ios::in | std::ios::binary);
   return !file_.fail();
 }
 
 
 bool TrainingDataReader::read(Record& record) {
+  if (failed_) {
+    return false;
+  }
   record.initialPosition.initialize(Position::Handicap::Even);
   record.moveList.clear();
   for (;;) {
     // read move
     uint16_t m16;
-    file_.read(reinterpret_cast<char*>(&m16), sizeof(m16));
-    if (file_.eof()) {
-      return false;
-    } else if (!file_) {
-      LOG(error) << "failed to read training data file";
+    if (!file_.read(reinterpret_cast<char*>(&m16), sizeof(m16))) {
+      // Each game ends with a Move::none() marker.
+      failed_ = !file_.eof() || file_.bad() || file_.gcount() != 0 || !record.moveList.empty();
+      if (failed_) {
+        LOG(error) << "incomplete game or I/O error in training data file";
+      }
       return false;
     }
     Move move = Move::deserialize(m16);
