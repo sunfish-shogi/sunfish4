@@ -207,7 +207,7 @@ def train(paths, output, epochs, model):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path, nargs="+")
-    parser.add_argument("--model", choices=MODELS, default="KING_RELATIVE_128")
+    parser.add_argument("--model", choices=MODELS, default="KING_RELATIVE")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--epochs", type=int, default=20)
     args = parser.parse_args()

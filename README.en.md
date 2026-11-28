@@ -92,17 +92,17 @@ Register `sunfish_usi.exe` or `sunfish_usi` into the GUI application.
 ### NNUE Evaluation
 
 Select the evaluator and its weights at build time. The default is the
-128-unit king-relative NNUE. The engine loads the selected weights from its
+64-unit king-relative NNUE. The engine loads the selected weights from its
 working directory.
 
 | Build | Weights |
 | --- | --- |
-| `make usi` | Bundled 128-unit `nnue-king-relative-128.bin` |
-| `make usi SUNFISH_NNUE_MODEL=KING_RELATIVE` | Bundled 64-unit `nnue-king-relative.bin` |
+| `make usi` | Bundled 64-unit `nnue-king-relative.bin` |
+| `make usi SUNFISH_NNUE_MODEL=KING_RELATIVE_128` | Bundled 128-unit `nnue-king-relative-128.bin` |
 | `make usi SUNFISH_NNUE_MODEL=V1` | Bundled initial `nnue.bin` |
 | `make usi SUNFISH_USE_NNUE=OFF` | Separately supplied legacy `eval.bin` |
 
-For direct CMake builds, pass `-DSUNFISH_NNUE_MODEL=KING_RELATIVE` for 64 units,
+For direct CMake builds, pass `-DSUNFISH_NNUE_MODEL=KING_RELATIVE_128` for 128 units,
 `-DSUNFISH_NNUE_MODEL=V1` for the initial NNUE, or `-DSUNFISH_USE_NNUE=OFF`
 for the legacy evaluator. See [`tools/nnue/README.md`](tools/nnue/README.md)
 for training instructions and weight formats.
@@ -125,7 +125,7 @@ make wasm
 The package in `out/wasm/sunfish4/` includes `sunfish4.js`, `sunfish4.wasm`,
 `engine.json`, and the selected NNUE weights. Place its contents together with
 a separately supplied `book.bin` in ShogiHome's `public/engines/sunfish4/`.
-Use `make wasm SUNFISH_NNUE_MODEL=KING_RELATIVE` for the 64-unit variant or
+Use `make wasm SUNFISH_NNUE_MODEL=KING_RELATIVE_128` for the 128-unit variant or
 `make wasm SUNFISH_NNUE_MODEL=V1` for the initial NNUE.
 For a legacy build created with `make wasm SUNFISH_USE_NNUE=OFF`, also supply
 `eval.bin`. The wasm build requires a cross-origin-isolated ShogiHome environment and

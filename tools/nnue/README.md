@@ -8,8 +8,8 @@ The search keeps the parent accumulator when making a move.
 
 | Build setting | File | Format | Hidden units | Input rows | Bytes |
 | --- | --- | --- | ---: | ---: | ---: |
-| `KING_RELATIVE_128` (default) | `nnue-king-relative-128.bin` | `SF4NNUE3` | 128 | 9,858 | 1,262,088 |
-| `KING_RELATIVE` | `nnue-king-relative.bin` | `SF4NNUE2` | 64 | 9,858 | 631,048 |
+| `KING_RELATIVE` (default) | `nnue-king-relative.bin` | `SF4NNUE2` | 64 | 9,858 | 631,048 |
+| `KING_RELATIVE_128` | `nnue-king-relative-128.bin` | `SF4NNUE3` | 128 | 9,858 | 1,262,088 |
 | `V1` | `nnue.bin` | `SF4NNUE1` | 32 | 1,364 | 43,720 |
 
 Set `SUNFISH_NNUE_MODEL` in Make or CMake to choose the model. The file starts
@@ -63,7 +63,7 @@ cmake --build out/build/nnue-distill --target sunfish_nnue_data
 
 out/build/nnue-distill/sunfish_nnue_data /path/to/eval.bin kifu/learn/training10.dat \
   > out/build/nnue-distill/teacher.tsv &&
-python tools/nnue/train.py --output out/build/nnue-distill/nnue-king-relative-128.bin \
+python tools/nnue/train.py --output out/build/nnue-distill/nnue-king-relative.bin \
   out/build/nnue-distill/teacher.tsv
 ```
 
@@ -75,12 +75,12 @@ checking the training pipeline.
 The TSV starts with `# Sunfish4 NNUE distillation v1`. Each following row
 contains a game ID, SFEN, and an integer score. The trainer preserves the
 teacher scores, holds out entire games, and exports the epoch with the
-lowest quantized validation RMSE. It trains 128 units by default. Use
-`--model KING_RELATIVE` for 64 units or `--model V1` for the initial layout.
+lowest quantized validation RMSE. It trains 64 units by default. Use
+`--model KING_RELATIVE_128` for 128 units or `--model V1` for the initial layout.
 To try trained weights, place the file under the selected model's filename
 in the engine's working directory.
 
 The bundled 128-unit weights were distilled from the v0.1.3 teacher on
-`training10.dat` using the command above. They are an initial model trained
-on 1,180 positions. The bundled 64-unit and V1 weights predate distillation.
+`training10.dat` with `--model KING_RELATIVE_128`. They are an initial model
+trained on 1,180 positions. The bundled 64-unit and V1 weights predate distillation.
 See [the MIT License](../../LICENSE.txt) for the engine and bundled weights.
