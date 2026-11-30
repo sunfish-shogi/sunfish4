@@ -1,11 +1,11 @@
-#include "learn/training_data/Bonanza.hpp"
+#include "learn/training_data/MoveLearning.hpp"
 #include "core/move/MoveGenerator.hpp"
 #include "search/Searcher.hpp"
 
 namespace sunfish {
 
-bool findBonanzaLines(Position& position, Move played, Searcher& searcher, int depth,
-                      std::vector<BonanzaLine>& lines, int& failHigh) {
+bool findLearningLines(Position& position, Move played, Searcher& searcher, int depth,
+                      std::vector<LearningLine>& lines, int& failHigh) {
   lines.clear();
   failHigh = 0;
 
@@ -21,8 +21,8 @@ bool findBonanzaLines(Position& position, Move played, Searcher& searcher, int d
     return true;
   }
 
-  const auto alpha = -playedResult.score - BonanzaSearchWindow;
-  const auto beta = -playedResult.score + BonanzaSearchWindow;
+  const auto alpha = -playedResult.score - LearningSearchWindow;
+  const auto beta = -playedResult.score + LearningSearchWindow;
   lines.push_back({played, playedResult.pv});
 
   Moves moves;

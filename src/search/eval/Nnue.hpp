@@ -13,7 +13,13 @@ class Nnue {
 public:
   enum {
     HiddenSize = SUNFISH_NNUE_HIDDEN_SIZE,
-#if SUNFISH_NNUE_KING_RELATIVE
+#if SUNFISH_NNUE_MIRRORED_HALF_KP
+    HandCounts = 38,
+    BoardPieceTypes = 9,
+    KingSquares = 45,
+    PieceFeatures = 2 * HandCounts + 2 * BoardPieceTypes * Square::N,
+    FeatureCount = KingSquares * PieceFeatures,
+#elif SUNFISH_NNUE_KING_RELATIVE
     BoardPieceTypes = 14,
     RelativePieceTypes = BoardPieceTypes - 1,
     RelativeDimension = 17,
@@ -48,10 +54,10 @@ private:
 
   void clear();
 
-#if SUNFISH_NNUE_KING_RELATIVE
+#if SUNFISH_NNUE_KING_RELATIVE || SUNFISH_NNUE_MIRRORED_HALF_KP
   Layer refreshLayer(const Position& position, bool black) const;
   void addBoard(Layer& layer, bool black, Square king, Piece piece, Square square, int delta) const;
-  void addHand(Layer& layer, bool friendly, PieceType type, int count, int delta) const;
+  void addHand(Layer& layer, bool friendly, Square king, PieceType type, int count, int delta) const;
 #else
   void addBoard(Accumulator& accumulator, Piece piece, Square square, int delta) const;
   void addHand(Accumulator& accumulator, bool black, PieceType type, int delta) const;

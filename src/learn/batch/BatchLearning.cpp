@@ -5,7 +5,7 @@
 
 #include "learn/batch/BatchLearning.hpp"
 #include "learn/util/LearningUtil.hpp"
-#include "learn/training_data/Bonanza.hpp"
+#include "learn/training_data/MoveLearning.hpp"
 #include "search/eval/FeatureTemplates.hpp"
 #include "search/eval/Material.hpp"
 #include "search/Searcher.hpp"
@@ -42,12 +42,12 @@ std::string trainingDataPath(unsigned tn) {
 }
 
 inline float gain() {
-  return 7.0f / BonanzaSearchWindow;
+  return 7.0f / LearningSearchWindow;
 }
 
 inline float sigmoid(float x) {
-  if (x <= -BonanzaSearchWindow) { return 0.0f; }
-  if (x >=  BonanzaSearchWindow) { return 1.0f; }
+  if (x <= -LearningSearchWindow) { return 0.0f; }
+  if (x >=  LearningSearchWindow) { return 1.0f; }
   return 1.0 / (1.0 + std::exp(x * -gain()));
 }
 
@@ -281,8 +281,8 @@ void BatchLearning::generateTrainingData(GenTrDataThread& th,
                                          Move bestMove) {
   int depth = Searcher::Depth1Ply * config_.depth + Searcher::Depth1Ply / 2;
   int failHigh;
-  std::vector<BonanzaLine> results;
-  if (!findBonanzaLines(pos, bestMove, *th.searcher, depth, results, failHigh)) {
+  std::vector<LearningLine> results;
+  if (!findLearningLines(pos, bestMove, *th.searcher, depth, results, failHigh)) {
     LOG(error) << "an illegal move is detected: " << bestMove.toString(pos) << "\n"
                << pos.toString();
     return;

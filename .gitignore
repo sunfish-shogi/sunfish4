@@ -21,7 +21,8 @@
 
 !/kifu/**/*.csa
 !LICENSE.txt
-!/nnue.bin
+!/nnue-mirrored-piece-square.bin
+!/nnue-mirrored-half-kp.bin
 !/nnue-king-relative.bin
 !/nnue-king-relative-128.bin
 

@@ -102,11 +102,12 @@ NNUE 版です。エンジンは選んだモデルの重みを作業ディレク
 | --- | --- |
 | `make usi` | 同梱の64ユニット版 `nnue-king-relative.bin` |
 | `make usi SUNFISH_NNUE_MODEL=KING_RELATIVE_128` | 同梱の128ユニット版 `nnue-king-relative-128.bin` |
-| `make usi SUNFISH_NNUE_MODEL=V1` | 同梱の初版 `nnue.bin` |
+| `make usi SUNFISH_NNUE_MODEL=MIRRORED_PIECE_SQUARE` | 同梱の駒・升の32ユニット版 `nnue-mirrored-piece-square.bin` |
+| `make usi SUNFISH_NNUE_MODEL=MIRRORED_HALF_KP` | 同梱の左右反転 HalfKP・32ユニット版 `nnue-mirrored-half-kp.bin` |
 | `make usi SUNFISH_USE_NNUE=OFF` | 別途用意した従来版の `eval.bin` |
 
-CMake を直接使う場合は `-DSUNFISH_NNUE_MODEL=KING_RELATIVE_128`（128ユニット）、
-`-DSUNFISH_NNUE_MODEL=V1`（初版）、または `-DSUNFISH_USE_NNUE=OFF`（従来版）を指定します。
+CMake を直接使う場合は、同じ設定を `-DSUNFISH_NNUE_MODEL=...` または
+`-DSUNFISH_USE_NNUE=OFF` で指定できます。
 学習方法とファイル形式は [`tools/nnue/README.md`](tools/nnue/README.md) を参照してください。
 
 ### ユニットテスト
@@ -127,8 +128,8 @@ make wasm
 `sunfish4.js`、`sunfish4.wasm`、`engine.json` と、選択した NNUE の重みは
 `out/wasm/sunfish4/` に生成されます。このディレクトリの内容と、別途用意した
 `book.bin` を ShogiHome の `public/engines/sunfish4/` に配置してください。
-128ユニット版は `make wasm SUNFISH_NNUE_MODEL=KING_RELATIVE_128`、初版は
-`make wasm SUNFISH_NNUE_MODEL=V1` でビルドできます。
+モデルの選択には USI と同じビルド設定が使えます。例えば、左右反転 HalfKP 版は
+`make wasm SUNFISH_NNUE_MODEL=MIRRORED_HALF_KP` でビルドできます。
 `make wasm SUNFISH_USE_NNUE=OFF` で従来版をビルドした場合は、
 `eval.bin` も別途配置してください。
 wasm 版は pthread を使用するため、ShogiHome を cross-origin isolated な環境で

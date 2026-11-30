@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Distill Sunfish4 legacy positional scores into an NNUE model."""
+"""NNUE feature layouts and training operations."""
 
-import argparse
 from collections import namedtuple
-from pathlib import Path
 import re
 
 import numpy as np
@@ -19,13 +17,14 @@ RELATIVE_TYPES = {piece: index for index, piece in enumerate(
     piece for piece in BOARD_TYPES if piece != "K"
 )}
 HAND_OFFSETS = (0, 18, 22, 26, 30, 34, 36, 38)
-V1_BOARD_FEATURES = 2 * len(PIECES) * 45
+MIRRORED_BOARD_FEATURES = 2 * len(PIECES) * 45
 BOARD_FEATURES = 2 * len(BOARD_TYPES) * 81
 RELATIVE_FEATURES = 2 * len(RELATIVE_TYPES) * 17 * 17
 KING_RELATIVE_FEATURES = BOARD_FEATURES + RELATIVE_FEATURES + 2 * HAND_OFFSETS[-1]
+HALF_KP_TYPES = {piece: index for index, piece in enumerate(("P", "L", "N", "S", "G", "B", "R", "+B", "+R"))}
+HALF_KP_PIECE_FEATURES = 2 * HAND_OFFSETS[-1] + 2 * len(HALF_KP_TYPES) * 81
 WEIGHT_SCALE = 32
 SCORE_SCALE = 128
-DATA_HEADER = "# Sunfish4 NNUE distillation v1"
 
 
 def parse_sfen(sfen):
@@ -44,7 +43,7 @@ def parse_sfen(sfen):
     return pieces, hands
 
 
-def encode_v1(sfen):
+def encode_mirrored_piece_square(sfen):
     pieces, hands = parse_sfen(sfen)
     indices = [[], []]
     counts = [1] * len(pieces)
@@ -55,7 +54,7 @@ def encode_v1(sfen):
             indices[side].append(base + abs(file - 4) * 9 + relative_rank)
     for piece, owner, count in hands:
         for side in range(2):
-            indices[side].append(V1_BOARD_FEATURES + (owner != side) * 7 + piece)
+            indices[side].append(MIRRORED_BOARD_FEATURES + (owner != side) * 7 + piece)
         counts.append(count)
     return indices, counts
 
@@ -85,46 +84,47 @@ def encode_king_relative(sfen):
     return indices, [1] * len(indices[0])
 
 
+def encode_mirrored_half_kp(sfen):
+    pieces, hands = parse_sfen(sfen)
+    kings = {owner: (file, rank) for piece, owner, file, rank in pieces if piece == "K"}
+    indices = [[], []]
+    for side in range(2):
+        king_file, king_rank = kings[side]
+        if side == 1:
+            king_file, king_rank = 8 - king_file, 8 - king_rank
+        mirror = king_file > 4
+        if mirror:
+            king_file = 8 - king_file
+        king_base = (king_file * 9 + king_rank) * HALF_KP_PIECE_FEATURES
+
+        for piece, owner, file, rank in pieces:
+            if piece == "K":
+                continue
+            if side == 1:
+                file, rank = 8 - file, 8 - rank
+            if mirror:
+                file = 8 - file
+            piece_type = HALF_KP_TYPES.get(piece, HALF_KP_TYPES["G"])
+            owner_type = (owner != side) * len(HALF_KP_TYPES) + piece_type
+            indices[side].append(king_base + 2 * HAND_OFFSETS[-1]
+                                 + owner_type * 81 + file * 9 + rank)
+        for piece, owner, count in hands:
+            base = king_base + (owner != side) * HAND_OFFSETS[-1] + HAND_OFFSETS[piece]
+            indices[side].extend(base + i for i in range(count))
+    return indices, [1] * len(indices[0])
+
+
 Model = namedtuple("Model", "hidden features magic filename encode")
 MODELS = {
-    "V1": Model(32, V1_BOARD_FEATURES + 14, b"SF4NNUE1", "nnue.bin", encode_v1),
+    "MIRRORED_PIECE_SQUARE": Model(32, MIRRORED_BOARD_FEATURES + 14, b"SF4NNUE1",
+                                   "nnue-mirrored-piece-square.bin", encode_mirrored_piece_square),
     "KING_RELATIVE": Model(64, KING_RELATIVE_FEATURES, b"SF4NNUE2",
                            "nnue-king-relative.bin", encode_king_relative),
     "KING_RELATIVE_128": Model(128, KING_RELATIVE_FEATURES, b"SF4NNUE3",
                                "nnue-king-relative-128.bin", encode_king_relative),
+    "MIRRORED_HALF_KP": Model(32, 45 * HALF_KP_PIECE_FEATURES, b"SF4NNUE4",
+                              "nnue-mirrored-half-kp.bin", encode_mirrored_half_kp),
 }
-
-
-def read_data(paths, model):
-    samples = []
-    for file_index, path in enumerate(paths):
-        with path.open(encoding="utf-8") as data:
-            if data.readline().rstrip("\n") != DATA_HEADER:
-                raise ValueError(f"{path}: expected a dataset from sunfish_nnue_data")
-            for line_number, line in enumerate(data, start=2):
-                try:
-                    game, sfen, score = line.rstrip("\n").split("\t")
-                    game, score = int(game), int(score)
-                    if game < 0 or not -32768 <= score <= 32767:
-                        raise ValueError("Game ID or score out of range")
-                    features, counts = model.encode(sfen)
-                    samples.append((features, counts, score, (game + file_index) % 10 == 0))
-                except (KeyError, ValueError) as error:
-                    raise ValueError(f"{path}:{line_number}: invalid distillation row") from error
-    if not samples:
-        raise ValueError("No positions in the distillation dataset")
-    width = max(len(row[1]) for row in samples)
-    ids = np.full((len(samples), 2, width), model.features, dtype=np.int32)
-    counts = np.zeros((len(samples), width, 1), dtype=np.float32)
-    labels = np.zeros(len(samples), dtype=np.float32)
-    validation = np.zeros(len(samples), dtype=bool)
-    for index, (features, multiplicities, score, held_out) in enumerate(samples):
-        size = len(multiplicities)
-        ids[index, :, :size] = features
-        counts[index, :size, 0] = multiplicities
-        labels[index] = score / SCORE_SCALE
-        validation[index] = held_out
-    return ids, counts, labels, validation
 
 
 def quantize(weights):
@@ -159,9 +159,8 @@ def gradients(features, weights, accumulator, difference, head, error, embedding
 
 
 class Adam:
-    def __init__(self, params, l2=0.003):
+    def __init__(self, params):
         self.params = params
-        self.l2 = l2
         self.first_moments = [np.zeros_like(param) for param in params]
         self.second_moments = [np.zeros_like(param) for param in params]
         self.step = 0
@@ -170,7 +169,6 @@ class Adam:
         self.step += 1
         for param, grad, first, second in zip(self.params, parameter_gradients,
                                                self.first_moments, self.second_moments):
-            grad = grad + self.l2 * param
             first *= 0.9
             first += 0.1 * grad
             second *= 0.999
@@ -178,70 +176,3 @@ class Adam:
             param -= 0.002 * (first / (1 - 0.9**self.step)) / (
                 np.sqrt(second / (1 - 0.999**self.step)) + 1e-8
             )
-
-
-def train(paths, output, epochs, model):
-    ids, counts, labels, validation = read_data(paths, model)
-    training = np.flatnonzero(~validation)
-    held_out = np.flatnonzero(validation)
-    if not training.size or not held_out.size:
-        raise ValueError("Training and validation each need at least one game")
-
-    random = np.random.default_rng(4)
-    params = initial_parameters(model, random)
-    optimizer = Adam(params)
-
-    expected = labels[held_out] * SCORE_SCALE
-    baseline = np.sqrt(np.mean(expected**2))
-    best_rmse = float("inf")
-    for epoch in range(epochs):
-        order = random.permutation(training)
-        for start in range(0, len(order), 256):
-            batch = order[start:start + 256]
-            features = ids[batch]
-            weights = counts[batch, None]
-            if epoch >= epochs // 2:
-                active_embeddings, active_bias, active_head = [
-                    quantize(param).astype(np.float32) / WEIGHT_SCALE for param in params
-                ]
-            else:
-                active_embeddings, active_bias, active_head = params
-            accumulator, difference = forward(features, weights, active_embeddings, active_bias)
-            error = (difference @ active_head - labels[batch]) / len(batch)
-            optimizer.update(gradients(features, weights, accumulator, difference, active_head,
-                                       error, params[0].shape))
-
-        input_weights, bias_weights, output_weights = map(quantize, params)
-        squared_error = 0
-        for start in range(0, len(held_out), 256):
-            batch = held_out[start:start + 256]
-            hidden = ((input_weights[ids[batch]].astype(np.int32) * counts[batch, None])
-                      .sum(axis=2) + bias_weights).clip(0, 127)
-            predictions = np.trunc((hidden[:, 0] - hidden[:, 1]) @ output_weights / 8)
-            squared_error += np.square(predictions - labels[batch] * SCORE_SCALE).sum()
-        rmse = np.sqrt(squared_error / len(held_out))
-        if rmse < best_rmse:
-            best_rmse = rmse
-            best_epoch = epoch + 1
-            best_weights = input_weights, bias_weights, output_weights
-
-    input_weights, bias_weights, output_weights = best_weights
-    print(f"{len(training)} training and {len(held_out)} validation positions")
-    print(f"Validation RMSE at epoch {best_epoch}: {best_rmse:.1f} (material-only baseline: {baseline:.1f})")
-    output.write_bytes(weight_bytes(model, (input_weights, bias_weights, output_weights)))
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("data", type=Path, nargs="+")
-    parser.add_argument("--model", choices=MODELS, default="KING_RELATIVE")
-    parser.add_argument("--output", type=Path)
-    parser.add_argument("--epochs", type=int, default=20)
-    args = parser.parse_args()
-    if args.epochs < 1:
-        parser.error("--epochs must be positive")
-    model = MODELS[args.model]
-    try:
-        train(args.data, args.output or Path(model.filename), args.epochs, model)
-    except (OSError, ValueError) as error:
-        parser.exit(1, f"{error}\n")

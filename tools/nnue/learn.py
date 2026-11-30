@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Learn NNUE move preferences from Sunfish4's Bonanza search."""
+"""Learn NNUE move preferences from recorded games."""
 
 import argparse
 from pathlib import Path
@@ -8,10 +8,10 @@ import tempfile
 
 import numpy as np
 
-from train import MODELS, SCORE_SCALE, WEIGHT_SCALE, Adam, forward, gradients
-from train import initial_parameters, quantize, weight_bytes
+from network import MODELS, SCORE_SCALE, WEIGHT_SCALE, Adam, forward, gradients
+from network import initial_parameters, quantize, weight_bytes
 
-DATA_HEADER = "# Sunfish4 NNUE Bonanza v1"
+DATA_HEADER = "# Sunfish4 NNUE move learning v1"
 BATCH_SIZE = 256
 SEARCH_WINDOW = 256
 GAIN = 7 / SEARCH_WINDOW
@@ -35,7 +35,7 @@ def batches(path, model, validation, random=None):
     fail_high = 0
     with path.open(encoding="utf-8") as data:
         if data.readline().rstrip("\n") != DATA_HEADER:
-            raise ValueError(f"{path}: invalid Bonanza data header")
+            raise ValueError(f"{path}: invalid move learning data header")
         for line_number, line in enumerate(data, start=2):
             game, turn, failed, *leaves = line.rstrip("\n").split("\t")
             if validation is not None and (int(game) % 10 == 0) != validation:
@@ -43,7 +43,7 @@ def batches(path, model, validation, random=None):
             side = int(turn)
             failed = int(failed)
             if side not in (-1, 1) or failed < 0 or len(leaves) < 2 or len(leaves) % 2:
-                raise ValueError(f"{path}:{line_number}: invalid Bonanza example")
+                raise ValueError(f"{path}:{line_number}: invalid move learning example")
             fail_high += failed
             if len(leaves) >= 4:
                 recorded = (model.encode(leaves[0]), int(leaves[1]))
@@ -133,10 +133,10 @@ def learn(args):
     random = np.random.default_rng(4)
     params = load_parameters(args.init, model) if args.init else initial_parameters(model, random)
     # Fine-tuning an opening prefix should not decay unused input rows.
-    optimizer = Adam(params, l2=0)
+    optimizer = Adam(params)
     data_tool = args.data_tool.resolve()
 
-    with tempfile.TemporaryDirectory(prefix="bonanza-", dir=args.output.parent) as directory:
+    with tempfile.TemporaryDirectory(prefix="nnue-learning-", dir=args.output.parent) as directory:
         weights = Path(directory) / model.filename
         dataset = Path(directory) / "pairs.tsv"
         for iteration in range(1, args.rounds + 1):
@@ -175,7 +175,7 @@ def learn(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("records", type=Path, nargs="+", help="Sunfish4 training .dat or .csa game files")
-    parser.add_argument("--data-tool", type=Path, required=True, help="path to sunfish_nnue_bonanza_data")
+    parser.add_argument("--data-tool", type=Path, required=True, help="path to sunfish_nnue_learn_data")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model", choices=MODELS, default="KING_RELATIVE")
     parser.add_argument("--init", type=Path, help="initial NNUE weights for the same model")

@@ -25,8 +25,8 @@ add_executable(sunfish_ln
     gradient/Gradient.hpp
     online/OnlineLearning.cpp
     online/OnlineLearning.hpp
-    training_data/Bonanza.cpp
-    training_data/Bonanza.hpp
+    training_data/MoveLearning.cpp
+    training_data/MoveLearning.hpp
     training_data/TrainingData.cpp
     training_data/TrainingData.hpp
     util/LearningUtil.cpp

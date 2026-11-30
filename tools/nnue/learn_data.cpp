@@ -1,7 +1,7 @@
 // Search the recorded move and alternatives and export their PV leaves.
 #include "records.hpp"
 #include "core/util/CoreUtil.hpp"
-#include "learn/training_data/Bonanza.hpp"
+#include "learn/training_data/MoveLearning.hpp"
 #include "search/Searcher.hpp"
 #include "search/util/SearchUtil.hpp"
 #include <climits>
@@ -25,7 +25,7 @@ bool parseInteger(const char* text, int lower, int upper, int& value) {
   return true;
 }
 
-bool writeLeaf(std::ostream& rows, Position position, const BonanzaLine& line, Evaluator& evaluator) {
+bool writeLeaf(std::ostream& rows, Position position, const LearningLine& line, Evaluator& evaluator) {
   Piece captured;
   if (!position.doMove(line.move, captured)) {
     return false;
@@ -49,7 +49,7 @@ bool writeGame(const std::string& path, const Record& record, std::size_t game,
   searcher.clean();
   auto position = record.initialPosition;
   auto& evaluator = *searcher.getEvaluator();
-  std::vector<BonanzaLine> lines;
+  std::vector<LearningLine> lines;
   std::ostringstream rows;
   for (std::size_t ply = 0; ply < record.moveList.size(); ++ply) {
     if (maxPlies && ply >= static_cast<std::size_t>(maxPlies)) {
@@ -58,7 +58,7 @@ bool writeGame(const std::string& path, const Record& record, std::size_t game,
     const auto played = record.moveList[ply];
     int failHigh;
     if (!usableMove(position, played) ||
-        !findBonanzaLines(position, played, searcher, depth, lines, failHigh)) {
+        !findLearningLines(position, played, searcher, depth, lines, failHigh)) {
       std::cerr << path << ": illegal move in game " << game << ", ply " << ply << '\n';
       return false;
     }
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
   int depth, maxPlies;
   if (argc < 5 || !parseInteger(argv[2], 1, PV::MaxSize - 2, depth) ||
       !parseInteger(argv[3], 0, INT_MAX, maxPlies)) {
-    std::cerr << "Usage: sunfish_nnue_bonanza_data WEIGHTS DEPTH MAX_PLIES RECORD.csa|TRAINING.dat [...]\n";
+    std::cerr << "Usage: sunfish_nnue_learn_data WEIGHTS DEPTH MAX_PLIES RECORD.csa|TRAINING.dat [...]\n";
     return 1;
   }
   depth = depth * Searcher::Depth1Ply + Searcher::Depth1Ply / 2;
@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
   config.maximumTimeMs = SearchConfig::InfinityTime;
   searcher.setConfig(config);
   searcher.ttResizeMB(8);
-  std::cout << "# Sunfish4 NNUE Bonanza v1\n";
+  std::cout << "# Sunfish4 NNUE move learning v1\n";
   if (!readTrainingRecords(argv + 4, argv + argc,
       [&](const std::string& path, const Record& record, std::size_t game) {
         return writeGame(path, record, game, searcher, depth, maxPlies);

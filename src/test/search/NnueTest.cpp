@@ -26,7 +26,7 @@ TEST(NnueTest, testWeightsFormat) {
   std::istringstream trailing(bytes + "x");
   ASSERT_TRUE(Nnue::load(valid) != nullptr);
   ASSERT_TRUE(Nnue::load(badHeader) == nullptr);
-  for (char version : {'1', '2', '3'}) {
+  for (char version : {'1', '2', '3', '4'}) {
     if (version == bytes[7]) {
       continue;
     }
@@ -47,7 +47,7 @@ TEST(NnueTest, testPerspectiveSymmetry) {
   ASSERT_TRUE(SfenParser::parsePosition("5k3/9/9/6p2/9/9/1P7/9/4K4 w R2p 1", swapped));
   auto acc = network->refresh(original);
   auto other = network->refresh(swapped);
-#if !SUNFISH_NNUE_KING_RELATIVE
+#if !SUNFISH_NNUE_KING_RELATIVE && !SUNFISH_NNUE_MIRRORED_HALF_KP
   Position mirrored;
   ASSERT_TRUE(SfenParser::parsePosition("4k4/9/1p7/9/9/6P2/9/9/5K3 b 2Pr 1", mirrored));
   ASSERT_TRUE(acc == network->refresh(mirrored));
@@ -85,6 +85,45 @@ TEST(NnueTest, testFeatureLayout) {
   const auto accumulator = network->refresh(position);
   ASSERT_EQ(22, accumulator[0][0]);
   ASSERT_EQ(26, accumulator[1][0]);
+}
+#endif
+
+#if SUNFISH_NNUE_MIRRORED_HALF_KP
+TEST(NnueTest, testHalfKpLayout) {
+  std::string bytes = Nnue::weightMagic();
+  const auto inputStart = bytes.size() + Nnue::HiddenSize;
+  bytes.resize(bytes.size() + (Nnue::FeatureCount + 2) * Nnue::HiddenSize, 0);
+  ASSERT_EQ(2209032, bytes.size());
+
+  // Both kings normalize to 9i (square 8). The rook is on 9a from Black's
+  // normalized view and 1i from White's normalized view.
+  const int base = 8 * 1534;
+  auto set = [&](int row, char weight) {
+    bytes[inputStart + (base + row) * Nnue::HiddenSize] = weight;
+  };
+  set(76 + 6 * 81, 1);
+  set(76 + (9 + 6) * 81 + 80, 2);
+  set(0, 5);
+  set(1, 6);
+  set(38, 7);
+  set(39, 8);
+  std::istringstream weights(bytes);
+  auto network = Nnue::load(weights);
+  ASSERT_TRUE(network != nullptr);
+  Position position;
+  ASSERT_TRUE(SfenParser::parsePosition("k7R/9/9/9/9/9/9/9/8K w 2Pp 1", position));
+  const auto accumulator = network->refresh(position);
+  ASSERT_EQ(19, accumulator[0][0]);
+  ASSERT_EQ(22, accumulator[1][0]);
+}
+
+TEST(NnueTest, testHalfKpMirrorsWholePosition) {
+  std::istringstream weights(testWeights());
+  auto network = Nnue::load(weights);
+  Position position, reflected;
+  ASSERT_TRUE(SfenParser::parsePosition("1k7/9/7p1/9/9/2P6/9/9/5K3 b 2Pr 1", position));
+  ASSERT_TRUE(SfenParser::parsePosition("7k1/9/1p7/9/9/6P2/9/9/3K5 b 2Pr 1", reflected));
+  ASSERT_TRUE(network->refresh(position) == network->refresh(reflected));
 }
 #endif
 
@@ -133,11 +172,12 @@ TEST(NnueTest, testSearchAccumulator) {
   };
   checkEvaluation();
 
-  Move moves[4];
+  Move moves[5];
   ASSERT_TRUE(SfenParser::parseMove("5d5c+", moves[0]));
   ASSERT_TRUE(SfenParser::parseMove("P*7f", moves[1]));
   ASSERT_TRUE(SfenParser::parseMove("S*4g", moves[2]));
   ASSERT_TRUE(SfenParser::parseMove("5a4a", moves[3]));
+  ASSERT_TRUE(SfenParser::parseMove("5i4i", moves[4]));
   for (auto& move : moves) {
     ASSERT_TRUE(doMove<false>(tree, move, *evaluator, tt));
     checkEvaluation();
@@ -149,7 +189,7 @@ TEST(NnueTest, testSearchAccumulator) {
   undoNullMove(tree);
   ASSERT_EQ(score, calculateStandPat(tree, *evaluator));
 
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 5; ++i) {
     undoMove<false>(tree);
     checkEvaluation();
   }

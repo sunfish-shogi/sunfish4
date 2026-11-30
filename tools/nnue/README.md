@@ -10,7 +10,8 @@ The search keeps the parent accumulator when making a move.
 | --- | --- | --- | ---: | ---: | ---: |
 | `KING_RELATIVE` (default) | `nnue-king-relative.bin` | `SF4NNUE2` | 64 | 9,858 | 631,048 |
 | `KING_RELATIVE_128` | `nnue-king-relative-128.bin` | `SF4NNUE3` | 128 | 9,858 | 1,262,088 |
-| `V1` | `nnue.bin` | `SF4NNUE1` | 32 | 1,364 | 43,720 |
+| `MIRRORED_PIECE_SQUARE` | `nnue-mirrored-piece-square.bin` | `SF4NNUE1` | 32 | 1,364 | 43,720 |
+| `MIRRORED_HALF_KP` | `nnue-mirrored-half-kp.bin` | `SF4NNUE4` | 32 | 69,030 | 2,209,032 |
 
 Set `SUNFISH_NNUE_MODEL` in Make or CMake to choose the model. The file starts
 with the eight ASCII format bytes, followed by the hidden bias, the input
@@ -38,54 +39,32 @@ changed rows in both perspectives. When a king moves, its own perspective is
 rebuilt because the offsets changed. The opponent's perspective is updated
 incrementally.
 
-## V1 features
+## Mirrored piece-square features
 
 Board rows use relative owner, raw Sunfish4 piece type, file distance from
 the center (0–4), and rank relative to the perspective (1–9). The 14 hand
 rows follow relative owner and raw hand piece type. Each active board row is
 added once, and each hand row is multiplied by the count.
 
-## Distilling the legacy evaluator
+## Mirrored HalfKP features
 
-The teacher is Sunfish4's legacy evaluator with a compatible optimized
-`eval.bin`, such as the one in the [v0.1.3 release](https://github.com/sunfish-shogi/sunfish4/releases/tag/v0.1.3).
-The data tool accepts Sunfish4 batch-learning `.dat` files and individual
-CSA game records. It replays each record and labels the starting position
-and each subsequent position with the teacher's static positional score
-from Black's perspective. The score excludes material because the engine
-adds its material score at runtime.
+Each view orients the board with its own home rank at rank 9. If its king
+is on files 1–4, the view reflects the entire board horizontally. This
+places the king on one of the 45 squares on files 5–9. On file 5, the view
+uses the original file order.
 
-From the repository root, with CMake, a C++ compiler, Python and NumPy:
+A feature pairs that king square with one of 1,534 piece entries. The first
+76 entries cover hand count thresholds for each side in the same order as
+the king-relative model. The next 1,458 cover relative owner, piece type and
+oriented board square. In order, the board piece types are Pawn, Lance,
+Knight, Silver, Gold, Bishop, Rook, Horse and Dragon. Promoted minor pieces
+use the Gold entry. Kings serve as anchors and have no piece entries.
 
-```sh
-cmake -S src/usi -B out/build/nnue-distill -DCMAKE_BUILD_TYPE=Release -DSUNFISH_USE_NNUE=OFF
-cmake --build out/build/nnue-distill --target sunfish_nnue_data
+The 45 king squares share the same entry layout. Weights are stored
+separately for each king square. A king move rebuilds its own view. Ordinary
+moves, captures and drops update only the affected entries.
 
-out/build/nnue-distill/sunfish_nnue_data /path/to/eval.bin kifu/learn/training10.dat \
-  > out/build/nnue-distill/teacher.tsv &&
-python tools/nnue/train.py --output out/build/nnue-distill/nnue-king-relative.bin \
-  out/build/nnue-distill/teacher.tsv
-```
-
-For CSA input, pass the records directly, for example `kifu/learn/pro10/*.csa`.
-Use either original CSA records or their converted `.dat` file for a given
-corpus to avoid duplicating games. The small bundled sample is suitable for
-checking the training pipeline.
-
-The TSV starts with `# Sunfish4 NNUE distillation v1`. Each following row
-contains a game ID, SFEN, and an integer score. The trainer preserves the
-teacher scores, holds out entire games, and exports the epoch with the
-lowest quantized validation RMSE. It trains 64 units by default. Use
-`--model KING_RELATIVE_128` for 128 units or `--model V1` for the initial layout.
-To try trained weights, place the file under the selected model's filename
-in the engine's working directory.
-
-The bundled 128-unit weights were distilled from the v0.1.3 teacher on
-`training10.dat` with `--model KING_RELATIVE_128`. They are an initial model
-trained on 1,180 positions. The bundled 64-unit and V1 weights predate distillation.
-See [the MIT License](../../LICENSE.txt) for the engine and bundled weights.
-
-## Learning from recorded moves with the Bonanza method
+## Learning from recorded moves
 
 The NNUE and legacy batch learners share the search that compares the recorded
 move with the other legal moves. Both search the principal variation after each
@@ -93,35 +72,39 @@ move, select alternatives in the same 256-point window, and use the same
 bounded sigmoid loss on the score difference between the two PV leaves.
 The comparison uses the original player's perspective and includes each
 leaf's material score. Fail-low alternatives are discarded. Fail-highs
-contribute a fixed loss of 1 and produce no gradient, as in legacy learning.
+contribute a fixed loss of 1 and produce no gradient.
 The NNUE updates use Adam and quantized forward passes.
 
 Each round searches again with the latest NNUE weights before training on
 the new comparisons. By default, each round uses all moves and one training
 epoch. Use `--max-plies 24` to train on the first 24 half-moves of each game.
-Use `--init` to fine-tune a model such as the output from distillation, or
-omit it to start from seeded random weights. Build the data tool and choose
-`--model` for the same architecture as the initial and output weights.
+Use `--init` to fine-tune weights for the same architecture, or omit it to
+start from seeded random weights.
+
+From the repository root, these commands reproduce the bundled HalfKP
+initial weights from the small `training10.dat` sample.
 
 ```sh
-cmake -S src/usi -B out/build/nnue-bonanza -DCMAKE_BUILD_TYPE=Release
-cmake --build out/build/nnue-bonanza --target sunfish_nnue_bonanza_data
+cmake -S src/usi -B out/build/nnue-half-kp -DCMAKE_BUILD_TYPE=Release \
+  -DSUNFISH_NNUE_MODEL=MIRRORED_HALF_KP
+cmake --build out/build/nnue-half-kp --target sunfish_nnue_learn_data
 
-python tools/nnue/bonanza.py \
-  --data-tool out/build/nnue-bonanza/sunfish_nnue_bonanza_data \
-  --init out/build/nnue-distill/nnue-king-relative.bin \
-  --rounds 3 --depth 1 --max-plies 24 \
-  --output out/build/nnue-bonanza/nnue-king-relative.bin \
+python tools/nnue/learn.py \
+  --model MIRRORED_HALF_KP \
+  --data-tool out/build/nnue-half-kp/sunfish_nnue_learn_data \
+  --rounds 3 --depth 1 \
+  --output out/build/nnue-half-kp/nnue-mirrored-half-kp.bin \
   kifu/learn/training10.dat
 ```
 
-CSA records can be supplied in place of the `.dat` file. For other models,
-set `-DSUNFISH_NNUE_MODEL=KING_RELATIVE_128` or `V1` when configuring the tool
-and pass the corresponding value with `--model` to the trainer. The output
-uses the same file format and runtime loading rules as the distilled models.
+CSA records can be supplied in place of the `.dat` file. To train another
+model, use its build setting from the table for both the CMake option and
+the trainer's `--model`. Place trained weights under the selected model's
+filename in the engine's working directory.
 
 Temporary comparison data is stored next to the output and read in batches.
 When a held-out game has comparable pairs, the trainer reports validation
 loss before and after the round on those same PV leaves. The alternatives
 are searched again for the next round, so each report describes the
-comparisons from that round.
+comparisons from that round. The engine and bundled weights are covered by
+[the MIT License](../../LICENSE.txt).

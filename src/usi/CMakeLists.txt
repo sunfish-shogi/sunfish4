@@ -26,22 +26,12 @@ target_link_libraries(sunfish_usi core)
 target_link_libraries(sunfish_usi common)
 target_link_libraries(sunfish_usi logger)
 
-set(NNUE_RECORD_SOURCES
-    ../../tools/nnue/records.cpp
-    ../learn/training_data/TrainingData.cpp
-)
-
 if(SUNFISH_USE_NNUE)
-    add_executable(sunfish_nnue_bonanza_data EXCLUDE_FROM_ALL
-        ../../tools/nnue/bonanza_data.cpp
-        ../learn/training_data/Bonanza.cpp
-        ${NNUE_RECORD_SOURCES}
+    add_executable(sunfish_nnue_learn_data EXCLUDE_FROM_ALL
+        ../../tools/nnue/learn_data.cpp
+        ../../tools/nnue/records.cpp
+        ../learn/training_data/MoveLearning.cpp
+        ../learn/training_data/TrainingData.cpp
     )
-    target_link_libraries(sunfish_nnue_bonanza_data search core common logger)
-elseif(NOT MATERIAL_LEARNING_ONLY)
-    add_executable(sunfish_nnue_data EXCLUDE_FROM_ALL
-        ../../tools/nnue/distill.cpp
-        ${NNUE_RECORD_SOURCES}
-    )
-    target_link_libraries(sunfish_nnue_data search core common logger)
+    target_link_libraries(sunfish_nnue_learn_data search core common logger)
 endif()
