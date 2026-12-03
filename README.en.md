@@ -92,15 +92,15 @@ Register `sunfish_usi.exe` or `sunfish_usi` into the GUI application.
 ### NNUE Evaluation
 
 Select the evaluator and its weights at build time. The default is the
-64-unit king-relative NNUE. The engine loads the selected weights from its
+32-unit mirrored HalfKP NNUE. The engine loads the selected weights from its
 working directory.
 
 | Build | Weights |
 | --- | --- |
-| `make usi` | Bundled 64-unit `nnue-king-relative.bin` |
+| `make usi` | Bundled 32-unit mirrored HalfKP `nnue-mirrored-half-kp.bin` |
+| `make usi SUNFISH_NNUE_MODEL=KING_RELATIVE` | Bundled 64-unit `nnue-king-relative.bin` |
 | `make usi SUNFISH_NNUE_MODEL=KING_RELATIVE_128` | Bundled 128-unit `nnue-king-relative-128.bin` |
 | `make usi SUNFISH_NNUE_MODEL=MIRRORED_PIECE_SQUARE` | Bundled 32-unit piece-square `nnue-mirrored-piece-square.bin` |
-| `make usi SUNFISH_NNUE_MODEL=MIRRORED_HALF_KP` | Bundled 32-unit mirrored HalfKP `nnue-mirrored-half-kp.bin` |
 | `make usi SUNFISH_USE_NNUE=OFF` | Separately supplied legacy `eval.bin` |
 
 Use the same selection with `-DSUNFISH_NNUE_MODEL=...` or
@@ -125,8 +125,7 @@ make wasm
 The package in `out/wasm/sunfish4/` includes `sunfish4.js`, `sunfish4.wasm`,
 `engine.json`, and the selected NNUE weights. Place its contents together with
 a separately supplied `book.bin` in ShogiHome's `public/engines/sunfish4/`.
-WASM builds use the same settings as USI. To package mirrored HalfKP, run
-`make wasm SUNFISH_NNUE_MODEL=MIRRORED_HALF_KP`.
+WASM builds use the same model settings as USI and default to mirrored HalfKP.
 For a legacy build created with `make wasm SUNFISH_USE_NNUE=OFF`, also supply
 `eval.bin`. The wasm build requires a cross-origin-isolated ShogiHome environment and
 supports the `Threads` option from 1 through 4.

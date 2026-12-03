@@ -8,10 +8,10 @@ The search keeps the parent accumulator when making a move.
 
 | Build setting | File | Format | Hidden units | Input rows | Bytes |
 | --- | --- | --- | ---: | ---: | ---: |
-| `KING_RELATIVE` (default) | `nnue-king-relative.bin` | `SF4NNUE2` | 64 | 9,858 | 631,048 |
+| `MIRRORED_HALF_KP` (default) | `nnue-mirrored-half-kp.bin` | `SF4NNUE4` | 32 | 69,030 | 2,209,032 |
+| `KING_RELATIVE` | `nnue-king-relative.bin` | `SF4NNUE2` | 64 | 9,858 | 631,048 |
 | `KING_RELATIVE_128` | `nnue-king-relative-128.bin` | `SF4NNUE3` | 128 | 9,858 | 1,262,088 |
 | `MIRRORED_PIECE_SQUARE` | `nnue-mirrored-piece-square.bin` | `SF4NNUE1` | 32 | 1,364 | 43,720 |
-| `MIRRORED_HALF_KP` | `nnue-mirrored-half-kp.bin` | `SF4NNUE4` | 32 | 69,030 | 2,209,032 |
 
 Set `SUNFISH_NNUE_MODEL` in Make or CMake to choose the model. The file starts
 with the eight ASCII format bytes, followed by the hidden bias, the input
@@ -81,16 +81,14 @@ epoch. Use `--max-plies 24` to train on the first 24 half-moves of each game.
 Use `--init` to fine-tune weights for the same architecture, or omit it to
 start from seeded random weights.
 
-From the repository root, these commands reproduce the bundled HalfKP
-initial weights from the small `training10.dat` sample.
+With a fresh build directory, these commands use the default architecture to
+reproduce the bundled HalfKP initial weights from the small `training10.dat` sample.
 
 ```sh
-cmake -S src/usi -B out/build/nnue-half-kp -DCMAKE_BUILD_TYPE=Release \
-  -DSUNFISH_NNUE_MODEL=MIRRORED_HALF_KP
+cmake -S src/usi -B out/build/nnue-half-kp -DCMAKE_BUILD_TYPE=Release
 cmake --build out/build/nnue-half-kp --target sunfish_nnue_learn_data
 
 python tools/nnue/learn.py \
-  --model MIRRORED_HALF_KP \
   --data-tool out/build/nnue-half-kp/sunfish_nnue_learn_data \
   --rounds 3 --depth 1 \
   --output out/build/nnue-half-kp/nnue-mirrored-half-kp.bin \

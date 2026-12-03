@@ -177,7 +177,8 @@ if __name__ == "__main__":
     parser.add_argument("records", type=Path, nargs="+", help="Sunfish4 training .dat or .csa game files")
     parser.add_argument("--data-tool", type=Path, required=True, help="path to sunfish_nnue_learn_data")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--model", choices=MODELS, default="KING_RELATIVE")
+    parser.add_argument("--model", choices=MODELS, default="MIRRORED_HALF_KP",
+                        help="NNUE architecture (default: %(default)s)")
     parser.add_argument("--init", type=Path, help="initial NNUE weights for the same model")
     parser.add_argument("--rounds", type=int, default=3, help="number of searches with updated weights")
     parser.add_argument("--epochs", type=int, default=1, help="training passes over the lines from each search")
