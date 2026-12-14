@@ -1,0 +1,332 @@
+// Self-play teachers for the evaluator selected at compile time.
+#include "psv.hpp"
+#include "core/move/MoveGenerator.hpp"
+#include "core/record/Record.hpp"
+#include "core/util/CoreUtil.hpp"
+#include "search/util/SearchUtil.hpp"
+#include <algorithm>
+#include <atomic>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <mutex>
+#include <random>
+#include <thread>
+#ifndef _WIN32
+#include <sys/file.h>
+#endif
+
+using namespace sunfish;
+
+namespace {
+
+struct Options {
+  unsigned positions = 0;
+  unsigned depth = 10;
+  unsigned nodes = 10000;
+  unsigned threads = 1;
+  unsigned randomPlies = 12;
+  unsigned maxPlies = 320;
+  std::string output, starts;
+  std::string weights = Evaluator::weightsFileName();
+  bool resume = false;
+  bool quiet = false;
+};
+
+bool parse(int argc, char** argv, Options& opt) {
+  for (int i = 1; i < argc; ++i) {
+    const std::string key = argv[i];
+    if (key == "--resume") opt.resume = true;
+    else if (key == "--quiet") opt.quiet = true;
+    else if (++i == argc) return false;
+    else if (key == "--output") opt.output = argv[i];
+    else if (key == "--starts") opt.starts = argv[i];
+    else if (key == "--weights") opt.weights = argv[i];
+    else {
+      char* end;
+      const auto n = std::strtoll(argv[i], &end, 10);
+      if (*end || end == argv[i] || n < 0 || n > 2147483647) return false;
+      if (key == "--positions") opt.positions = n;
+      else if (key == "--depth") opt.depth = n;
+      else if (key == "--nodes") opt.nodes = n;
+      else if (key == "--threads") opt.threads = n;
+      else if (key == "--random-plies") opt.randomPlies = n;
+      else if (key == "--max-plies") opt.maxPlies = n;
+      else return false;
+    }
+  }
+  return opt.positions && !opt.output.empty() && opt.depth > 0 && opt.depth < PV::MaxSize &&
+         opt.threads > 0 && opt.threads <= 256 && opt.maxPlies <= 4096 && opt.randomPlies < opt.maxPlies;
+}
+
+volatile std::sig_atomic_t interrupted = 0;
+void stop(int) { interrupted = 1; }
+
+int side(const Position& pos) {
+  return pos.getTurn() == Turn::Black ? 1 : -1;
+}
+
+// 27-point declaration. Only pieces in the enemy camp and in hand count.
+bool canDeclare(const Position& pos) {
+  const bool black = pos.getTurn() == Turn::Black;
+  auto inCamp = [black](Square sq) {
+    return black ? sq.getRank() <= 3 : sq.getRank() >= 7;
+  };
+  if (!inCamp(black ? pos.getBlackKingSquare() : pos.getWhiteKingSquare()) || pos.inCheck()) return false;
+  auto points = [](PieceType type) {
+    return type == PieceType::bishop() || type == PieceType::rook() ? 5 : 1;
+  };
+  int n = 0, score = 0;
+  SQUARE_EACH(sq) {
+    const auto pc = pos.getPieceOnBoard(sq);
+    if (inCamp(sq) && !pc.isEmpty() && pc.isBlack() == black && pc.type() != PieceType::king()) {
+      ++n;
+      score += points(pc.type().unpromote());
+    }
+  }
+  const auto& hand = black ? pos.getBlackHand() : pos.getWhiteHand();
+  for (int i = 0; i < PieceNumber::HandNum; ++i) {
+    score += points(PieceType(i)) * hand.get(PieceType(i));
+  }
+  return n >= 10 && score >= (black ? 28 : 27);
+}
+
+bool repeated(const Position& pos, const std::vector<SCRDetector::Data>& history, int& winner) {
+  // Check all prior plies, including cycles longer than the search history buffer.
+  bool us = true, them = true;
+  int matches = 0;
+  for (size_t n = 1; n <= history.size(); ++n) {
+    const auto& past = history[history.size() - n];
+    if (n % 2) us = us && past.check;
+    else them = them && past.check;
+    if (past.hash == pos.getHash() && ++matches == 3) {
+      winner = us ? -side(pos) : them ? side(pos) : 0;
+      return true;
+    }
+  }
+  return false;
+}
+
+Move randomMove(Position& pos, std::mt19937& rng) {
+  Moves moves;
+  const auto check = pos.getCheckState();
+  if (isCheck(check)) {
+    MoveGenerator::generateEvasions(pos, check, moves);
+  } else {
+    MoveGenerator::generateCaptures(pos, moves);
+    MoveGenerator::generateQuiets(pos, moves);
+  }
+  std::shuffle(moves.begin(), moves.end(), rng);
+  for (Move move : moves) {
+    Piece captured;
+    if (pos.doMove(move, captured)) {
+      pos.undoMove(move, captured);
+      return move;
+    }
+  }
+  return Move::none();
+}
+
+struct Start {
+  Position position;
+  unsigned ply;
+};
+
+bool sample(Searcher& searcher, Position pos, unsigned ply, const Options& opt, std::vector<Psv>& rows) {
+  auto move = searcher.getResult().move;
+  int score = searcher.getResult().score.raw();
+  if (opt.quiet) {
+    searcher.search(pos, 0);
+    const auto& line = searcher.getResult();
+    if (std::abs(line.score.raw()) >= Score::Mate) return true;
+    for (unsigned i = 0; i < line.pv.size(); ++i) {
+      Piece captured;
+      if (!pos.doMove(line.pv.getMove(i), captured)) return false;
+      ++ply;
+    }
+    // A tactical continuation need not match the deeper root PV. Search the
+    // actual leaf for its own label, keeping the game move in play() intact.
+    if (line.pv.size()) {
+      if (canDeclare(pos)) return true;
+      searcher.idsearch(pos, opt.depth * Searcher::Depth1Ply);
+      score = searcher.getResult().score.raw();
+      move = searcher.getResult().move;
+      if (std::abs(score) >= Score::Mate || move.isNone()) return true;
+    }
+  }
+  rows.emplace_back();
+  return rows.back().pack(pos, score, move, ply);
+}
+
+bool play(const Options& opt, const Start& start, Searcher& searcher,
+          std::mt19937& rng, std::vector<Psv>& rows, const std::atomic<bool>& finished) {
+  Record game;
+  game.initialPosition = start.position;
+  Position pos = start.position;
+  std::vector<SCRDetector::Data> history;
+  searcher.clean();
+  int winner = 0;
+  for (unsigned n = 0; n <= opt.maxPlies; ++n) {
+    if (finished || interrupted) return false;
+    if (repeated(pos, history, winner)) break;
+    if (canDeclare(pos)) {
+      winner = side(pos);
+      break;
+    }
+    if (n == opt.maxPlies) {
+      if (pos.isMate()) winner = -side(pos);
+      break;
+    }
+    Move move;
+    if (n < opt.randomPlies) {
+      move = randomMove(pos, rng);
+    } else {
+      searcher.idsearch(pos, opt.depth * Searcher::Depth1Ply, &game);
+      const auto& result = searcher.getResult();
+      move = result.move;
+      if (std::abs(result.score.raw()) >= Score::Mate) {
+        winner = result.score.raw() > 0 ? side(pos) : -side(pos);
+        break;
+      }
+      if (!move.isNone() && !sample(searcher, pos, start.ply + n, opt, rows)) return false;
+    }
+    if (move.isNone()) {
+      winner = -side(pos);
+      break;
+    }
+    history.push_back({pos.getHash(), pos.inCheck()});
+    Piece captured;
+    if (!pos.doMove(move, captured)) return false;
+    game.moveList.push_back(move);
+  }
+  for (auto& row : rows) row.setResult((row.bytes[0] & 1) ? -winner : winner);
+  return true;
+}
+
+bool generate(const Options& opt, FILE* file, unsigned written, const std::vector<Start>& starts) {
+  std::mutex output;
+  std::atomic<bool> finished{written >= opt.positions};
+  std::atomic<bool> failed{false};
+  auto worker = [&]() {
+    // Each game worker owns its mutable evaluation cache and search state.
+    auto evaluator = std::make_shared<Evaluator>(Evaluator::InitType::Zero);
+#if SUNFISH_USE_NNUE
+    std::ifstream weights(opt.weights, std::ios::binary);
+    const bool loaded = evaluator->loadNnue(weights);
+#else
+    const bool loaded = load(opt.weights.c_str(), *evaluator);
+#endif
+    if (!loaded) {
+      std::cerr << "Cannot load teacher weights: " << opt.weights << '\n';
+      failed = finished = true;
+      return;
+    }
+    Searcher searcher(evaluator);
+    auto config = searcher.getConfig();
+    config.maximumTimeMs = config.optimumTimeMs = SearchConfig::InfinityTime;
+    config.maximumNodes = opt.nodes;
+    searcher.setConfig(config);
+    searcher.ttResizeMB(8);
+    std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<size_t> choose(0, starts.size() - 1);
+    unsigned emptyGames = 0;
+    while (!finished && !interrupted) {
+      std::vector<Psv> rows;
+      const bool ok = play(opt, starts[choose(rng)], searcher, rng, rows, finished);
+      std::lock_guard<std::mutex> lock(output);
+      if (finished || interrupted) break;
+      if (!ok || (rows.empty() && ++emptyGames >= 32)) {
+        std::cerr << "Invalid game or no usable samples. Check starting positions and limits.\n";
+        failed = finished = true;
+        break;
+      }
+      if (rows.empty()) continue;
+      emptyGames = 0;
+      const auto count = std::min<size_t>(rows.size(), opt.positions - written);
+      static_assert(sizeof(Psv) == 40, "PSV must have no implicit padding");
+      if (std::fwrite(rows.data(), sizeof(Psv), count, file) != count || std::fflush(file)) {
+        std::cerr << "Failed to write " << opt.output << '\n';
+        failed = finished = true;
+        break;
+      }
+      written += count;
+      finished = written == opt.positions;
+      if (finished || written / 10000 != (written - count) / 10000) {
+        std::cerr << written << '/' << opt.positions << " positions\n";
+      }
+    }
+  };
+
+  std::vector<std::thread> workers;
+  for (unsigned i = 0; i < opt.threads; ++i) workers.emplace_back(worker);
+  for (auto& thread : workers) thread.join();
+  if (interrupted) std::cerr << "Stopped after " << written << " positions. Use --resume to continue.\n";
+  return !failed && !interrupted;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+  Options opt;
+  if (!parse(argc, argv, opt)) {
+    std::cerr << "Usage: sunfish_gensfen --positions N --output FILE [--weights FILE] [--starts SFEN_FILE]\n"
+                 "  [--depth 10] [--nodes 10000] [--threads 1] [--random-plies 12] [--max-plies 320]\n"
+                 "  [--quiet] [--resume]\n";
+    return 1;
+  }
+  CoreUtil::initialize();
+  SearchUtil::initialize();
+  std::vector<Start> starts;
+  if (opt.starts.empty()) {
+    starts.push_back({Position(Position::Handicap::Even), 1});
+  } else {
+    std::ifstream input(opt.starts);
+    for (std::string line; std::getline(input, line);) {
+      Start start;
+      if (!parseStart(line, start.position, start.ply) || start.ply + opt.maxPlies + PV::MaxSize > 65535) {
+        std::cerr << "Invalid starting position at line " << starts.size() + 1 << '\n';
+        return 1;
+      }
+      starts.push_back(start);
+    }
+    if (!input.eof() || starts.empty()) {
+      std::cerr << "Cannot read starts from " << opt.starts << '\n';
+      return 1;
+    }
+  }
+
+  std::signal(SIGINT, stop);
+  std::signal(SIGTERM, stop);
+  auto file = std::unique_ptr<FILE, decltype(&std::fclose)>(
+      std::fopen(opt.output.c_str(), opt.resume ? "r+b" : "wbx"), std::fclose);
+  if (!file) {
+    std::cerr << "Cannot open " << opt.output << ". Use --resume for an existing PSV file.\n";
+    return 1;
+  }
+#ifndef _WIN32
+  if (flock(fileno(file.get()), LOCK_EX | LOCK_NB)) {
+    std::cerr << "Output is locked by another writer\n";
+    return 1;
+  }
+#endif
+  unsigned written = 0;
+  if (opt.resume) {
+    Psv row;
+    Position position;
+    size_t bytes;
+    while ((bytes = std::fread(row.bytes.data(), 1, 40, file.get())) == 40) {
+      if (!row.unpack(position) || ++written > opt.positions) {
+        std::cerr << "Invalid PSV or existing size exceeds target\n";
+        return 1;
+      }
+    }
+    if (std::ferror(file.get()) || bytes || std::fseek(file.get(), 0, SEEK_CUR)) {
+      std::cerr << "Truncated or unreadable PSV file\n";
+      return 1;
+    }
+  }
+  if (written == opt.positions) return 0;
+  return generate(opt, file.get(), written, starts) ? 0 : 1;
+}

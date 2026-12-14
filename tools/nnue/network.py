@@ -139,6 +139,17 @@ def initial_parameters(model, random):
     return [embeddings, bias, head]
 
 
+def load_parameters(path, model):
+    data = path.read_bytes()
+    header_size = len(model.magic)
+    if not data.startswith(model.magic) or len(data) != header_size + (model.features + 2) * model.hidden:
+        raise ValueError(f"{path}: invalid weights for this model")
+    weights = np.frombuffer(data, dtype=np.int8, offset=header_size).astype(np.float32) / WEIGHT_SCALE
+    bias, head = weights[:model.hidden], weights[-model.hidden:]
+    embeddings = weights[model.hidden:-model.hidden].reshape(model.features, model.hidden)
+    return [np.pad(embeddings, ((0, 1), (0, 0))), bias, head]
+
+
 def weight_bytes(model, weights):
     embeddings, bias, head = weights
     return model.magic + bias.tobytes() + embeddings[:-1].tobytes() + head.tobytes()

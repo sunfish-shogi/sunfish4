@@ -24,6 +24,7 @@ struct SearchConfig {
   TimeType maximumTimeMs;
   int numberOfThreads;
   int multiPV;
+  uint64_t maximumNodes; // Single-thread iterative search, after the first completed iteration.
 };
 
 inline CONSTEXPR SearchConfig getDefaultSearchConfig() {
@@ -32,6 +33,7 @@ inline CONSTEXPR SearchConfig getDefaultSearchConfig() {
     SearchConfig::DefaultMaximumTimeMs,
     SearchConfig::DefaultNumberOfThreads,
     SearchConfig::DefaultMultiPV,
+    0,
   };
 }
 

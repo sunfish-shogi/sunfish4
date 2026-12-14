@@ -9,7 +9,7 @@ import tempfile
 import numpy as np
 
 from network import MODELS, SCORE_SCALE, WEIGHT_SCALE, Adam, forward, gradients
-from network import initial_parameters, quantize, weight_bytes
+from network import initial_parameters, load_parameters, quantize, weight_bytes
 
 DATA_HEADER = "# Sunfish4 NNUE move learning v1"
 BATCH_SIZE = 256
@@ -17,17 +17,6 @@ SEARCH_WINDOW = 256
 GAIN = 7 / SEARCH_WINDOW
 # Same static score limit as Evaluator::calculateTotalScore.
 SCORE_LIMIT = 15000 - 256
-
-
-def load_parameters(path, model):
-    data = path.read_bytes()
-    header_size = len(model.magic)
-    if not data.startswith(model.magic) or len(data) != header_size + (model.features + 2) * model.hidden:
-        raise ValueError(f"{path}: invalid weights for this model")
-    weights = np.frombuffer(data, dtype=np.int8, offset=header_size).astype(np.float32) / WEIGHT_SCALE
-    bias, head = weights[:model.hidden], weights[-model.hidden:]
-    embeddings = weights[model.hidden:-model.hidden].reshape(model.features, model.hidden)
-    return [np.pad(embeddings, ((0, 1), (0, 0))), bias, head]
 
 
 def batches(path, model, validation, random=None):

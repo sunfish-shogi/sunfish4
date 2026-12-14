@@ -352,6 +352,15 @@ void Searcher::idsearch(Tree& tree,
     tree.completedDepth = depth;
 
     Score score = moveToScore(node.moves[0]);
+    if (config_.maximumNodes && config_.numberOfThreads == 1) {
+      // A partial next iteration can overwrite the root move and its score.
+      result_.move = node.moves[0].excludeExtData();
+      result_.score = score;
+      result_.pv = node.pv;
+      result_.depth = depth;
+      result_.elapsed = timer_.elapsed();
+      if (isInterrupted()) break;
+    }
     if (score <= -Score::mate() || score >= Score::mate() || depth >= maxDepth) {
       break;
     }
@@ -467,7 +476,7 @@ void Searcher::aspsearch(Tree& tree,
     delta += delta * ASP_DELTA_RATE / 100;
   }
 
-  if (isMainThread) {
+  if (isMainThread && handler_ != nullptr) {
     handler_->onIterateEnd(*this, timer_.elapsed(), depth);
   }
 }

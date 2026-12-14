@@ -38,6 +38,11 @@ public:
   using Layer = std::array<int32_t, HiddenSize>;
   using Accumulator = std::array<Layer, 2>;
 
+#if SUNFISH_NNUE_MIRRORED_HALF_KP
+  // The king is oriented to the perspective. Board squares use the original position.
+  static int boardFeature(bool black, Square king, Piece piece, Square square);
+  static int handFeature(bool friendly, Square king, PieceType type, int count);
+#endif
   static const char* weightMagic();
   static std::unique_ptr<Nnue> load(std::istream& stream);
 

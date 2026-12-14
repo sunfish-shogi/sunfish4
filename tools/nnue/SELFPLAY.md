@@ -1,0 +1,127 @@
+# 自己対局から左右反転 HalfKP を学習する
+
+従来版の `eval.bin` または学習済みの NNUE を使って自己対局を行い、
+探索値と対局結果から 32 ユニットの左右反転 HalfKP を学習します。
+既存の棋譜から指し手の優劣を学習する場合は [learn.py の手順](README.md#learning-from-recorded-moves) を参照してください。
+
+## 小規模な動作確認
+
+リポジトリのルートから実行します。Python 3.10 以降、NumPy、PyTorch 2.2 以降、
+CMake と C++ のビルド環境を用意してください。PyTorch は利用するデバイスに合うものを選びます。
+下の例は別途用意した従来版の `eval.bin` をルートに置いた場合です。
+
+```sh
+cmake -S src/usi -B out/build/teacher -DCMAKE_BUILD_TYPE=Release -DSUNFISH_USE_NNUE=OFF
+cmake --build out/build/teacher --target sunfish_gensfen -j 2
+
+cmake -S src/usi -B out/build/nnue-half-kp -DCMAKE_BUILD_TYPE=Release \
+  -DSUNFISH_USE_NNUE=ON -DSUNFISH_NNUE_MODEL=MIRRORED_HALF_KP
+cmake --build out/build/nnue-half-kp --target sunfish_psv sunfish_gensfen sunfish_usi -j 2
+
+mkdir -p out/nnue
+out/build/teacher/sunfish_gensfen --weights eval.bin \
+  --positions 4096 --depth 2 --nodes 500 --threads 2 --output out/nnue/raw.psv
+
+python tools/nnue/prepare.py out/nnue/raw.psv \
+  --train out/nnue/train.psv --validation out/nnue/validation.psv
+
+python tools/nnue/train.py \
+  --train out/nnue/train.psv --validation out/nnue/validation.psv \
+  --epochs 3 --batch-size 256 --device auto --output out/nnue/run
+```
+
+各エポック終了時に `out/nnue/run/nnue-mirrored-half-kp.bin` を更新します。
+USI エンジンは**作業ディレクトリ**の重みを読みます。上の例では次のように起動できます。
+
+```sh
+(cd out/nnue/run && ../../build/nnue-half-kp/sunfish_usi)
+```
+
+## 教師生成
+
+教師をビルド時に選びます。`eval.bin` がない場合や次世代の教師を生成する場合は
+NNUE 版の `out/build/nnue-half-kp/sunfish_gensfen` に
+`--weights nnue-mirrored-half-kp.bin` など対応する重みを渡します。
+同梱の初期重みは小規模な動作確認用です。
+
+大きめの実行例を示します。棋力や最適な探索量は別途検証が必要です。
+
+```sh
+out/build/teacher/sunfish_gensfen --weights eval.bin \
+  --positions 10000000 --depth 10 --nodes 10000 --threads 8 \
+  --output out/nnue/raw-10m.psv
+```
+
+- 既定では平手初期局面から 12 手をランダムに指し、その後の局面を収録します。
+  `--starts FILE` で 1 行 1 局面の SFEN を指定すると、対局ごとに開始局面を抽選します。
+  序盤の駒組みを重視する場合は、自作の多様な序盤局面と `--random-plies 0` も試してください。
+  平手の全 40 駒が必要です。手合割の変更や局面に至るまでの履歴には対応していません。
+- 各ワーカーが評価関数と置換表を個別に持ち、1 スレッドで 1 局ずつ探索します。
+  `--nodes` は静止探索を含めた 1 手あたりの目安で、0 は無制限です。
+  最初の反復は必ず完了し、途中で打ち切った場合は直前に完了した反復の結果を使います。
+- `--quiet` は静止探索の読み筋の末端を収録します。局面が変わった場合はそこで改めて探索します。
+  この追加探索にも同じ探索量を割り当てます。勝敗は元の自己対局のものです。
+- 詰み相当の探索値、合法手なし、入玉宣言、千日手と連続王手の千日手を判定します。
+  `--max-plies` の既定は開始局面から 320 手で、未決着なら引き分けです。
+- 終局後に勝敗を付け、指定局面数まで書き込みます。中断時は未完の対局を破棄します。
+  同じ生成コマンドに `--resume` を追加すると既存ファイルを検査して不足分を追記します。
+  `--positions` は再開後の総数です。乱数や対局途中の状態は復元しません。
+  教師や生成条件が変わった場合は別ファイルに出力してください。
+
+## 前処理と学習
+
+`prepare.py` は複数の PSV ファイルを受け付けます。先頭 32 バイトが一致する局面は
+最初の 1 件を採用し、シード付きハッシュ順に並べ、既定で 10% を検証に回します。
+`--seed` と `--validation-fraction` で変更できます。学習ファイルの隣に一時的な
+SQLite データベースを作るため、入力の数倍程度のディスク空き容量を確保してください。
+1,000 万局面の PSV 本体は 400 MB です。既存の出力ファイルは上書きしません。
+
+分割単位は局面です。同じ対局の隣接局面が両方に含まれ得るため、棋力評価には別の開始局面群と
+先後を入れ替えた対局を使ってください。大会向けには教師のバージョン、重み・開始局面の出所と
+利用条件、生成コマンドを保存し、参加する大会の規定を確認してください。
+
+`train.py` は既定で `out/build/nnue-half-kp/sunfish_psv` を使い、特徴量を
+8 バッチずつ読み込みます。別の場所にビルドした場合は `--data-tool` で指定します。
+デバイスの自動選択は CUDA、MPS、CPU の順です。`--device cpu` などで固定できます。
+
+- 教師の目標確率は `mix * sigmoid(score / temperature) + (1 - mix) * (result + 1) / 2`。
+  `--mix 0.75`、`--temperature 600` が既定です。評価値、勝敗ともに先手視点にそろえます。
+- 損失は予測値を同じ温度で割ったロジットに対する二値交差エントロピーです。
+  駒割りを加算し、順伝播では重みの int8 量子化、活性値のクリップと整数除算を再現します。
+  Adam で浮動小数点の重みを更新し、学習率はエポック単位で `--lr 0.001` から
+  `--final-lr 0.00001` まで等比で減らします。既定は 10 エポック、8,192 局面/バッチです。
+- 学習前と各エポック後に、全体と手数帯ごとに検証損失、探索値との Pearson 相関、
+  量子化前後の評価値の RMSE を表示します。評価値は Sunfish4 の単位です。
+
+### 途中から再開する
+
+```sh
+python tools/nnue/train.py --resume out/nnue/run/checkpoint.pt
+```
+
+初期状態、既定で 1,000 バッチごと、および各エポック終了時にチェックポイントを更新します。
+保存間隔は開始時に `--checkpoint-every` で指定します。浮動小数点の重み、Adam、学習設定、
+進捗と乱数状態を復元し、保存済みの位置から同じ順序で再開します。PSV の SHA-256 が
+変わっていると停止します。自分で作成した信頼できるチェックポイントを使ってください。
+再開時は `--device` のみ変更可能です。デバイスが異なる場合の数値の一致は保証されません。
+
+学習済みの重みで新しい学習を始める場合は、新規の出力先と `--init PATH.bin` を指定します。
+この場合、Adam と学習率のスケジュールは初期状態から始まります。
+
+## PSV の確認とテスト
+
+1 レコード 40 バイトの PackedSfenValue を使用します。PackedSfen 32 バイトに続き、
+手番視点の評価値 int16、指し手 uint16、手数 uint16、手番視点の勝敗 int8（勝ち 1、引き分け 0、負け −1）、
+パディング 1 バイトを格納します。複数バイトの整数はリトルエンディアンです。
+
+```sh
+tool=out/build/nnue-half-kp/sunfish_psv
+"$tool" unpack out/nnue/validation.psv > out/nnue/validation.tsv
+"$tool" pack < out/nnue/validation.tsv > out/nnue/roundtrip.psv
+"$tool" evaluate out/nnue/validation.psv out/nnue/run/nnue-mirrored-half-kp.bin
+python tools/nnue/test_psv.py
+```
+
+TSV の列は SFEN、評価値、USI 指し手（未指定なら `none`）、勝敗です。
+SFEN だけの行では評価値・勝敗を 0 とします。`evaluate` は先手視点の静的評価値を 1 行ずつ返します。
+テスト用ビルド先は環境変数 `SUNFISH_BUILD` で変更できます。

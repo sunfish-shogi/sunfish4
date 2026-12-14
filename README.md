@@ -108,7 +108,9 @@ make usi
 
 CMake を直接使う場合は、同じ設定を `-DSUNFISH_NNUE_MODEL=...` または
 `-DSUNFISH_USE_NNUE=OFF` で指定できます。
-学習方法とファイル形式は [`tools/nnue/README.md`](tools/nnue/README.md) を参照してください。
+[自己対局からの学習手順](tools/nnue/SELFPLAY.md) では、教師生成、PSV の分割、
+PyTorch での学習と再開方法を説明しています。
+[棋譜からの学習方法と重みの形式](tools/nnue/README.md) も参照してください。
 
 ### ユニットテスト
 

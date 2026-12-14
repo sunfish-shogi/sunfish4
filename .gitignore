@@ -15,6 +15,11 @@
 *.csv
 *.bin
 *.dat
+*.psv
+*.pt
+*.pt.tmp
+*.bin.tmp
+__pycache__/
 *.txt
 *.org
 *.tar.gz

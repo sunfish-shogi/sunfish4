@@ -64,6 +64,16 @@ The 45 king squares share the same entry layout. Weights are stored
 separately for each king square. A king move rebuilds its own view. Ordinary
 moves, captures and drops update only the affected entries.
 
+## Learning from self-play
+
+See the [self-play guide (Japanese)](SELFPLAY.md) for a complete example.
+Build `sunfish_gensfen` with the desired teacher evaluator and `sunfish_psv`
+with the default mirrored HalfKP build. Generate 40-byte PackedSfenValue
+records, split and shuffle with `prepare.py`, then train with `train.py`
+using NumPy and PyTorch. The trainer combines search scores with game
+outcomes and exports the same 32-unit weights as the engine.
+Use `--resume PATH/checkpoint.pt` to continue a run with its optimizer state.
+
 ## Learning from recorded moves
 
 The NNUE and legacy batch learners share the search that compares the recorded

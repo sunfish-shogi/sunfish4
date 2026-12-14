@@ -78,6 +78,28 @@ int kingFeatureBase(Square king) {
 
 } // namespace
 
+#if SUNFISH_NNUE_MIRRORED_HALF_KP
+int Nnue::boardFeature(bool black, Square king, Piece piece, Square square) {
+  const int rawType = piece.type().raw();
+  const bool enemy = piece.isBlack() != black;
+  const auto oriented = black ? square : square.psym();
+  // HalfKP groups promoted minor pieces with Gold and distinguishes Horse and Dragon.
+  int type = rawType;
+  if (rawType >= PieceNumber::Horse) {
+    type = rawType - PieceNumber::Horse + 7;
+  } else if (rawType > PieceNumber::King) {
+    type = PieceNumber::Gold;
+  }
+  const auto normalized = mirrorForKing(king) ? oriented.hsym() : oriented;
+  const int board = (enemy * BoardPieceTypes + type) * Square::N + normalized.raw();
+  return kingFeatureBase(king) + 2 * HandCounts + board;
+}
+
+int Nnue::handFeature(bool friendly, Square king, PieceType type, int count) {
+  return kingFeatureBase(king) + (friendly ? 0 : HandCounts) + HandOffsets[type.raw()] + count - 1;
+}
+#endif
+
 Nnue::Accumulator Nnue::refresh(const Position& position) const {
   return {{refreshLayer(position, true), refreshLayer(position, false)}};
 }
@@ -139,25 +161,14 @@ void Nnue::update(Accumulator& accumulator, const Position& position,
 
 void Nnue::addBoard(Layer& layer, bool black, Square king, Piece piece,
                     Square square, int delta) const {
+#if SUNFISH_NNUE_MIRRORED_HALF_KP
+  if (piece.type() != PieceType::king() && king.isValid()) {
+    addFeature(layer, boardFeature(black, king, piece, square), delta);
+  }
+#else
   const int rawType = piece.type().raw();
   const bool enemy = piece.isBlack() != black;
   const auto oriented = black ? square : square.psym();
-#if SUNFISH_NNUE_MIRRORED_HALF_KP
-  if (rawType == PieceNumber::King || !king.isValid()) {
-    return;
-  }
-
-  // HalfKP groups promoted minor pieces with Gold and distinguishes Horse and Dragon.
-  int type = rawType;
-  if (rawType >= PieceNumber::Horse) {
-    type = rawType - PieceNumber::Horse + 7;
-  } else if (rawType > PieceNumber::King) {
-    type = PieceNumber::Gold;
-  }
-  const auto normalized = mirrorForKing(king) ? oriented.hsym() : oriented;
-  const int board = (enemy * BoardPieceTypes + type) * Square::N + normalized.raw();
-  addFeature(layer, kingFeatureBase(king) + 2 * HandCounts + board, delta);
-#else
   const int type = rawType - (rawType >= PieceNumber::Horse); // Skip the unused type slot.
   const int board = (enemy * BoardPieceTypes + type) * Square::N + oriented.raw();
   addFeature(layer, board, delta);
@@ -184,12 +195,12 @@ void Nnue::addHand(Layer& layer, bool friendly, Square king, PieceType type,
   if (!king.isValid()) {
     return;
   }
-  const int base = kingFeatureBase(king);
+  addFeature(layer, handFeature(friendly, king, type, count), delta);
 #else
   (void)king;
   const int base = BoardFeatures + RelativeFeatures;
-#endif
   addFeature(layer, base + (friendly ? 0 : HandCounts) + row, delta);
+#endif
 }
 
 #else // Mirrored piece-square features

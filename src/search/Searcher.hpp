@@ -169,6 +169,13 @@ private:
       return true;
     }
 
+    if (config_.maximumNodes && config_.numberOfThreads == 1 && result_.depth > 0) {
+      const auto& pending = trees_[0].info;
+      if (info_.nodes + info_.quiesNodes + pending.nodes + pending.quiesNodes >= config_.maximumNodes) {
+        return true;
+      }
+    }
+
     if (timer_.elapsedMs() >= config_.maximumTimeMs) {
       return true;
     }

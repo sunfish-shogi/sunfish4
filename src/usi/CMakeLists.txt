@@ -35,3 +35,17 @@ if(SUNFISH_USE_NNUE)
     )
     target_link_libraries(sunfish_nnue_learn_data search core common logger)
 endif()
+
+add_executable(sunfish_gensfen EXCLUDE_FROM_ALL
+    ../../tools/nnue/gensfen.cpp
+    ../../tools/nnue/psv.cpp
+)
+target_link_libraries(sunfish_gensfen search core common logger)
+
+if(SUNFISH_NNUE_MIRRORED_HALF_KP)
+    add_executable(sunfish_psv EXCLUDE_FROM_ALL
+        ../../tools/nnue/psv_tool.cpp
+        ../../tools/nnue/psv.cpp
+    )
+    target_link_libraries(sunfish_psv search core common logger)
+endif()

@@ -1,0 +1,118 @@
+"""Integration checks for the native PSV tools and the CPU trainer."""
+
+from argparse import Namespace
+from contextlib import redirect_stdout
+import io
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+import torch
+
+import prepare
+import train
+
+
+BUILD = Path(os.environ.get("SUNFISH_BUILD", "out/build/nnue-half-kp"))
+PSV = BUILD / "sunfish_psv"
+GEN = BUILD / "sunfish_gensfen"
+
+# PackedSfenValue fixtures checked against cshogi 1.3.4.
+POSITIONS = [
+    ("lnsgkgsnl/1r5b1/ppppppppp/9/9/9/PPPPPPPPP/1B5R1/LNSGKGSNL b - 1", "7g7f",
+     "58a451220ceb67227e9653221caf447824c22b119e53221ceb6f223e9651220c55ff3b1e0100ff00"),
+    ("lnsgkgsnl/1r5b1/ppppppppp/9/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL w - 2", "3c3d",
+     "59a451220ceb67227e9653221caf447824c22b119e53121ceb6f223e9651220c55ff150a0200ff00"),
+    ("lnsgkgsnl/1r5b1/pppppp1pp/6p2/9/2P6/PP1PPPPPP/1B5R1/LNSGKGSNL b - 3", "8h2b+",
+     "58a451220ceb67227e9693241caf447824c22b119e53121ceb6f223e9651220c55ff0aa30300ff00"),
+    ("lnsgkgsnl/1r5+B1/pppppp1pp/6p2/9/2P6/PP1PPPPPP/7R1/LNSGKGSNL w B 4", "3a2b",
+     "59a451220ceb57227e9693241caf447824c22b119e53121ceb6f222ca344181e55ff0a090400ff00"),
+    ("lnsgkg1nl/1r5s1/pppppp1pp/6p2/9/2P6/PP1PPPPPP/7R1/LNSGKGSNL b Bb 5", "B*5e",
+     "58a451220ceb99889f0549385e89f0488457223ca72438d6df44584689303c9e55ffa8420500ff00"),
+]
+
+
+class Pipeline(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.data = self.root / "data.psv"
+        self.data.write_bytes(b"".join(bytes.fromhex(row[2]) for row in POSITIONS))
+
+    def test_psv(self):
+        lines = "".join(f"{sfen}\t-171\t{move}\t-1\n" for sfen, move, _ in POSITIONS)
+        self.assertEqual(subprocess.check_output([PSV, "pack"], input=lines.encode()), self.data.read_bytes())
+        self.assertEqual(subprocess.check_output([PSV, "unpack", self.data], text=True), lines)
+        rows, = train.batches(PSV, self.data, 8, "cpu")
+        for i, (sfen, _, _) in enumerate(POSITIONS):
+            ids, _ = train.MODEL.encode(sfen)
+            np.testing.assert_array_equal(np.sort(rows[i, :76].view(2, 38)), np.sort(ids))
+            sign = 1 if i % 2 else -1
+            self.assertEqual(rows[i, 77:].tolist(), [sign * 171, sign, i + 1])
+
+    def test_invalid(self):
+        for move in ("7g7f+", "K*5e", "7g7g", "7g9f", "noneX"):
+            result = subprocess.run([PSV, "pack"], input=f"{POSITIONS[0][0]}\t0\t{move}\t0\n",
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+        self.data.write_bytes(self.data.read_bytes()[:-1])
+        self.assertNotEqual(subprocess.run([PSV, "unpack", self.data], capture_output=True).returncode, 0)
+
+    def test_generation(self):
+        self.data.unlink()
+        starts = self.root / "starts.sfen"
+        starts.write_text(POSITIONS[1][0] + "\n")
+        cmd = [GEN, "--depth", "3", "--nodes", "1", "--max-plies", "5",
+               "--random-plies", "0", "--starts", starts, "--output", self.data]
+        subprocess.run(cmd + ["--positions", "4"], check=True)
+        first = self.data.read_bytes()
+        self.assertEqual(first[:32], bytes.fromhex(POSITIONS[1][2])[:32])
+        self.assertEqual(len(first), 160)
+        self.assertNotEqual(subprocess.run(cmd + ["--positions", "6"], capture_output=True).returncode, 0)
+        subprocess.run(cmd + ["--positions", "6", "--resume", "--quiet"], check=True)
+        self.assertEqual(self.data.stat().st_size, 240)
+        self.assertTrue(self.data.read_bytes().startswith(first))
+        subprocess.check_output([PSV, "unpack", self.data])
+
+    def test_split_and_resume(self):
+        training, validation = self.root / "train", self.root / "val"
+        prepare.prepare([self.data, self.data], training, validation, 0.2, 42)
+        self.assertEqual(training.stat().st_size, 4 * 40)
+        self.assertEqual(validation.stat().st_size, 40)
+        self.assertNotIn(validation.read_bytes()[:32], training.read_bytes())
+        training.write_bytes(training.read_bytes() * 3)
+        run, resumed = self.root / "run", self.root / "resumed"
+        args = Namespace(train=str(training), validation=str(validation), data_tool=str(PSV),
+                         output=str(run), seed=1, init=None, epochs=1, checkpoint_every=10,
+                         device="cpu", lr=0.001, final_lr=0.00001, mix=0.75, temperature=600, batch_size=1)
+        save = train.save_checkpoint
+
+        def interrupt(*params):
+            save(*params)
+            if params[-1] == 10:
+                raise InterruptedError
+
+        with redirect_stdout(io.StringIO()):
+            train.train(args, None)
+            args.output = str(resumed)
+            with patch.object(train, "save_checkpoint", interrupt), self.assertRaises(InterruptedError):
+                train.train(args, None)
+            with patch("sys.argv", ["train.py", "--resume", str(resumed / "checkpoint.pt")]):
+                train.main()
+        weights = resumed / train.MODEL.filename
+        self.assertEqual(weights.read_bytes(), (run / train.MODEL.filename).read_bytes())
+        native = subprocess.check_output([PSV, "evaluate", self.data, weights], text=True)
+        net = train.HalfKP(train.load_parameters(weights, train.MODEL))
+        rows, = train.batches(PSV, self.data, 8, "cpu")
+        with torch.no_grad():
+            self.assertEqual(net(rows).tolist(), list(map(int, native.splitlines())))
+
+
+if __name__ == "__main__":
+    torch.set_num_threads(1)
+    unittest.main()
