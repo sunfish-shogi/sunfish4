@@ -54,8 +54,11 @@ out/build/teacher/sunfish_gensfen --weights eval.bin \
 
 - 既定では平手初期局面から 12 手をランダムに指し、その後の局面を収録します。
   `--starts FILE` で 1 行 1 局面の SFEN を指定すると、対局ごとに開始局面を抽選します。
-  序盤の駒組みを重視する場合は、自作の多様な序盤局面と `--random-plies 0` も試してください。
+  用意した開始局面からすぐに探索する場合は `--random-plies 0` を指定します。
   平手の全 40 駒が必要です。手合割の変更や局面に至るまでの履歴には対応していません。
+- `--seed N` で開始局面の選択、ランダム手、探索のルート指し手の並びを固定できます。
+  再現性を確認する場合は同じ実行ファイル・重み・設定で `--threads 1` を使って新規生成してください。
+  並列生成では終局順が変わります。再開時は収録済みの局面数も乱数の初期化に使います。
 - 各ワーカーが評価関数と置換表を個別に持ち、1 スレッドで 1 局ずつ探索します。
   `--nodes` は静止探索を含めた 1 手あたりの目安で、0 は無制限です。
   最初の反復は必ず完了し、途中で打ち切った場合は直前に完了した反復の結果を使います。
@@ -66,7 +69,42 @@ out/build/teacher/sunfish_gensfen --weights eval.bin \
 - 終局後に勝敗を付け、指定局面数まで書き込みます。中断時は未完の対局を破棄します。
   同じ生成コマンドに `--resume` を追加すると既存ファイルを検査して不足分を追記します。
   `--positions` は再開後の総数です。乱数や対局途中の状態は復元しません。
+  進捗の `positions/s` は今回の起動後に追加した局面数を経過秒数で割った値です。
   教師や生成条件が変わった場合は別ファイルに出力してください。
+
+### 序盤の駒組みを学習する実験
+
+`--opening-candidates 4 --opening-margin 80` を指定すると、開始局面から `--random-plies`
+の手数だけ MultiPV で上位 4 手を探索します。最後まで完了した反復の候補のうち、最善手との
+評価値の差が 80 以内の手から一様に選びます。この期間の局面も収録します。実戦で別の手を
+選んだ場合も、PSV の指し手・探索値には最善手とその評価値を記録し、勝敗は対局結果を使います。
+その後は通常の最善手で進めます。候補数は 1〜32 で、既定の 0 は従来のランダム着手です。
+MultiPV では同じノード数でも到達する深さが浅くなることがあります。
+
+学習と検証で別々の対局を使う例です。数値は動作確認用です。上のビルドを済ませてから実行します。
+
+```sh
+mkdir -p out/nnue/opening
+d=out/nnue/opening
+gen=out/build/teacher/sunfish_gensfen
+"$gen" --weights eval.bin --depth 3 --nodes 1500 --threads 1 --seed 177 \
+  --random-plies 12 --opening-candidates 4 --opening-margin 80 \
+  --positions 16384 --output "$d/games.psv"
+"$gen" --weights eval.bin --depth 3 --nodes 1500 --threads 1 --seed 178 \
+  --random-plies 12 --opening-candidates 4 --opening-margin 80 \
+  --positions 4096 --output "$d/held-out-games.psv"
+python tools/nnue/prepare.py "$d/games.psv" --holdout "$d/held-out-games.psv" \
+  --train "$d/train.psv" --validation "$d/validation.psv"
+for weight in 1 2; do
+  python tools/nnue/train.py --train "$d/train.psv" --validation "$d/validation.psv" \
+    --epochs 4 --batch-size 512 --device cpu --opening-weight "$weight" --output "$d/run-$weight"
+done
+```
+
+`--opening-weight 2` では、手数が 40 以下の局面の損失に 2 倍の重みを付け、バッチ内の
+重みの合計で割ります。既定値は 1 です。検証時は常に等しい重みで集計します。
+`validation 1-40` の `loss` と、同じ局面で駒割りだけを使った `material loss` の両方を
+確認してください。検証損失が下がっても、実際の駒組みや棋力の改善は別途確認が必要です。
 
 ## 前処理と学習
 
@@ -76,7 +114,10 @@ out/build/teacher/sunfish_gensfen --weights eval.bin \
 SQLite データベースを作るため、入力の数倍程度のディスク空き容量を確保してください。
 1,000 万局面の PSV 本体は 400 MB です。既存の出力ファイルは上書きしません。
 
-分割単位は局面です。同じ対局の隣接局面が両方に含まれ得るため、棋力評価には別の開始局面群と
+既定の分割では、同じ対局の隣接局面が学習用と検証用の両方に含まれることがあります。
+`--holdout FILE` で別途生成した対局を検証専用に指定すると、学習用に存在する局面を検証側から
+除外し、残りを検証に使います。複数ファイルは `--holdout` を繰り返して指定できます。
+`--validation-fraction` と併用はできません。棋力評価には別の開始局面群と
 先後を入れ替えた対局を使ってください。大会向けには教師のバージョン、重み・開始局面の出所と
 利用条件、生成コマンドを保存し、参加する大会の規定を確認してください。
 
@@ -90,7 +131,7 @@ SQLite データベースを作るため、入力の数倍程度のディスク�
   駒割りを加算し、順伝播では重みの int8 量子化、活性値のクリップと整数除算を再現します。
   Adam で浮動小数点の重みを更新し、学習率はエポック単位で `--lr 0.001` から
   `--final-lr 0.00001` まで等比で減らします。既定は 10 エポック、8,192 局面/バッチです。
-- 学習前と各エポック後に、全体と手数帯ごとに検証損失、探索値との Pearson 相関、
+- 学習前と各エポック後に、全体と手数帯ごとに検証損失、駒割りのみの損失、探索値との Pearson 相関、
   量子化前後の評価値の RMSE を表示します。評価値は Sunfish4 の単位です。
 
 ### 途中から再開する

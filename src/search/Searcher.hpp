@@ -96,6 +96,10 @@ public:
     return evaluator_;
   }
 
+  void setRootMoveSeed(uint32_t seed) {
+    random_.seed(seed);
+  }
+
   void setHandler(SearchHandler* handler) {
     handler_ = handler;
   }

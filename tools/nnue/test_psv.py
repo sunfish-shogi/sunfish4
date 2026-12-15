@@ -79,6 +79,46 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(self.data.read_bytes().startswith(first))
         subprocess.check_output([PSV, "unpack", self.data])
 
+    def test_searched_opening(self):
+        cmd = [GEN, "--seed", "11", "--depth", "3", "--nodes", "200", "--positions", "24",
+               "--max-plies", "6", "--random-plies", "4", "--opening-candidates", "4",
+               "--opening-margin", "100", "--output"]
+        first, second = self.root / "first", self.root / "second"
+        for path in (first, second):
+            subprocess.run(cmd + [path], check=True)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        rows = subprocess.check_output([PSV, "unpack", first], text=True).splitlines()
+        self.assertEqual([int(row.split()[3]) for row in rows], list(range(1, 7)) * 4)
+        self.assertTrue(all(row.split()[5] != "none" for row in rows))
+        self.assertGreater(len({row.split()[0] for row in rows[4::6]}), 1)
+
+    def test_separate_games(self):
+        training, validation = self.root / "train", self.root / "val"
+        games = self.root / "reserved.psv"
+        data = self.data.read_bytes()
+        self.data.write_bytes(data[:120])
+        games.write_bytes(data[80:120] + data[120:] * 2)
+        prepare.prepare([self.data], training, validation, 0.1, 42, [games])
+
+        def positions(path):
+            blob = path.read_bytes()
+            return sorted(blob[i:i+40] for i in range(0, len(blob), 40))
+
+        self.assertEqual(positions(training), positions(self.data))
+        self.assertEqual(positions(validation), sorted([data[120:160], data[160:]]))
+        with self.assertRaises(ValueError):
+            prepare.prepare([games], self.root / "a", self.root / "b", 0.1, 42, [games])
+
+    def test_opening_weight(self):
+        args = Namespace(mix=0.75, temperature=600, opening_weight=2.0)
+        rows = torch.zeros(3, 80, dtype=torch.int32)
+        rows[:, 79] = torch.tensor([40, 41, 120])
+        scores = torch.tensor([600.0, 50.0, -100.0])
+        a, b, c = train.losses(scores, rows, args)
+        self.assertAlmostEqual(train.training_loss(scores, rows, args).item(), ((2*a + b + c) / 4).item())
+        args.opening_weight = 1.0
+        self.assertAlmostEqual(train.training_loss(scores, rows, args).item(), ((a + b + c) / 3).item())
+
     def test_split_and_resume(self):
         training, validation = self.root / "train", self.root / "val"
         prepare.prepare([self.data, self.data], training, validation, 0.2, 42)
@@ -89,7 +129,8 @@ class Pipeline(unittest.TestCase):
         run, resumed = self.root / "run", self.root / "resumed"
         args = Namespace(train=str(training), validation=str(validation), data_tool=str(PSV),
                          output=str(run), seed=1, init=None, epochs=1, checkpoint_every=10,
-                         device="cpu", lr=0.001, final_lr=0.00001, mix=0.75, temperature=600, batch_size=1)
+                         device="cpu", lr=0.001, final_lr=0.00001, mix=0.75, temperature=600, batch_size=1,
+                         opening_weight=2.0)
         save = train.save_checkpoint
 
         def interrupt(*params):

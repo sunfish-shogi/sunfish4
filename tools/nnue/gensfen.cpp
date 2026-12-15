@@ -6,11 +6,13 @@
 #include "search/util/SearchUtil.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <random>
 #include <thread>
@@ -29,6 +31,9 @@ struct Options {
   unsigned threads = 1;
   unsigned randomPlies = 12;
   unsigned maxPlies = 320;
+  unsigned openingCandidates = 0;
+  int openingMargin = 80;
+  int seed = -1;
   std::string output, starts;
   std::string weights = Evaluator::weightsFileName();
   bool resume = false;
@@ -53,11 +58,15 @@ bool parse(int argc, char** argv, Options& opt) {
       else if (key == "--nodes") opt.nodes = n;
       else if (key == "--threads") opt.threads = n;
       else if (key == "--random-plies") opt.randomPlies = n;
+      else if (key == "--opening-candidates") opt.openingCandidates = n;
+      else if (key == "--opening-margin") opt.openingMargin = n;
+      else if (key == "--seed") opt.seed = n;
       else if (key == "--max-plies") opt.maxPlies = n;
       else return false;
     }
   }
   return opt.positions && !opt.output.empty() && opt.depth > 0 && opt.depth < PV::MaxSize &&
+         opt.openingCandidates <= 32 && (!opt.openingCandidates || opt.randomPlies) &&
          opt.threads > 0 && opt.threads <= 256 && opt.maxPlies <= 4096 && opt.randomPlies < opt.maxPlies;
 }
 
@@ -129,6 +138,37 @@ Move randomMove(Position& pos, std::mt19937& rng) {
   return Move::none();
 }
 
+// MultiPV may report a partial next iteration when the node limit fires.
+// Only sample from the depth returned by the completed search.
+class OpeningLines : public SearchHandler {
+public:
+  void onStart(const Searcher&) override { lines_.clear(); }
+  void onFailLow(const Searcher&, const PV&, float, int, Score) override {}
+  void onFailHigh(const Searcher&, const PV&, float, int, Score) override {}
+  void onIterateEnd(const Searcher&, float, int) override {}
+
+  void onUpdatePV(const Searcher&, const PV& pv, float, int depth, Score score, int rank) override {
+    if (rank == 1) lines_[depth].clear();
+    if (pv.size()) lines_[depth].emplace_back(pv.getMove(0), score.raw());
+  }
+
+  Move choose(const SearchResult& best, int margin, std::mt19937& rng) const {
+    auto it = lines_.find(best.depth);
+    if (it == lines_.end()) return best.move;
+    const auto& lines = it->second;
+    size_t count = 0;
+    for (const auto& line : lines) {
+      if (std::abs(line.second) >= Score::Mate || best.score.raw() - line.second > margin) break;
+      ++count;
+    }
+    if (!count) return best.move;
+    return lines[std::uniform_int_distribution<size_t>(0, count - 1)(rng)].first;
+  }
+
+private:
+  std::map<int, std::vector<std::pair<Move, int>>> lines_;
+};
+
 struct Start {
   Position position;
   unsigned ply;
@@ -167,6 +207,7 @@ bool play(const Options& opt, const Start& start, Searcher& searcher,
   Position pos = start.position;
   std::vector<SCRDetector::Data> history;
   searcher.clean();
+  OpeningLines lines;
   int winner = 0;
   for (unsigned n = 0; n <= opt.maxPlies; ++n) {
     if (finished || interrupted) return false;
@@ -180,16 +221,30 @@ bool play(const Options& opt, const Start& start, Searcher& searcher,
       break;
     }
     Move move;
-    if (n < opt.randomPlies) {
+    const bool opening = n < opt.randomPlies;
+    if (opening && !opt.openingCandidates) {
       move = randomMove(pos, rng);
     } else {
+      const auto normal = searcher.getConfig();
+      if (opening) {
+        auto config = normal;
+        config.multiPV = opt.openingCandidates;
+        searcher.setConfig(config);
+        searcher.setHandler(&lines);
+      }
       searcher.idsearch(pos, opt.depth * Searcher::Depth1Ply, &game);
+      if (opening) {
+        searcher.setHandler(nullptr);
+        searcher.setConfig(normal);
+      }
       const auto& result = searcher.getResult();
       move = result.move;
       if (std::abs(result.score.raw()) >= Score::Mate) {
         winner = result.score.raw() > 0 ? side(pos) : -side(pos);
         break;
       }
+      // Keep the best move and its score as the teacher even when playing an alternative.
+      if (opening && !move.isNone()) move = lines.choose(result, opt.openingMargin, rng);
       if (!move.isNone() && !sample(searcher, pos, start.ply + n, opt, rows)) return false;
     }
     if (move.isNone()) {
@@ -209,7 +264,9 @@ bool generate(const Options& opt, FILE* file, unsigned written, const std::vecto
   std::mutex output;
   std::atomic<bool> finished{written >= opt.positions};
   std::atomic<bool> failed{false};
-  auto worker = [&]() {
+  const unsigned initial = written;
+  const auto start = std::chrono::steady_clock::now();
+  auto worker = [&](unsigned index) {
     // Each game worker owns its mutable evaluation cache and search state.
     auto evaluator = std::make_shared<Evaluator>(Evaluator::InitType::Zero);
 #if SUNFISH_USE_NNUE
@@ -229,7 +286,10 @@ bool generate(const Options& opt, FILE* file, unsigned written, const std::vecto
     config.maximumNodes = opt.nodes;
     searcher.setConfig(config);
     searcher.ttResizeMB(8);
-    std::mt19937 rng(std::random_device{}());
+    const unsigned seed = opt.seed < 0 ? std::random_device{}() : static_cast<unsigned>(opt.seed);
+    std::seed_seq seeds{seed, index, initial};
+    std::mt19937 rng(seeds);
+    searcher.setRootMoveSeed(rng());
     std::uniform_int_distribution<size_t> choose(0, starts.size() - 1);
     unsigned emptyGames = 0;
     while (!finished && !interrupted) {
@@ -254,13 +314,15 @@ bool generate(const Options& opt, FILE* file, unsigned written, const std::vecto
       written += count;
       finished = written == opt.positions;
       if (finished || written / 10000 != (written - count) / 10000) {
-        std::cerr << written << '/' << opt.positions << " positions\n";
+        const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+        std::cerr << written << '/' << opt.positions << " positions, "
+                  << (written - initial) / elapsed.count() << " positions/s\n";
       }
     }
   };
 
   std::vector<std::thread> workers;
-  for (unsigned i = 0; i < opt.threads; ++i) workers.emplace_back(worker);
+  for (unsigned i = 0; i < opt.threads; ++i) workers.emplace_back(worker, i);
   for (auto& thread : workers) thread.join();
   if (interrupted) std::cerr << "Stopped after " << written << " positions. Use --resume to continue.\n";
   return !failed && !interrupted;
@@ -273,7 +335,7 @@ int main(int argc, char** argv) {
   if (!parse(argc, argv, opt)) {
     std::cerr << "Usage: sunfish_gensfen --positions N --output FILE [--weights FILE] [--starts SFEN_FILE]\n"
                  "  [--depth 10] [--nodes 10000] [--threads 1] [--random-plies 12] [--max-plies 320]\n"
-                 "  [--quiet] [--resume]\n";
+                 "  [--opening-candidates 0] [--opening-margin 80] [--seed N] [--quiet] [--resume]\n";
     return 1;
   }
   CoreUtil::initialize();

@@ -81,29 +81,39 @@ def losses(scores, rows, args):
     return F.binary_cross_entropy_with_logits(scores / args.temperature, target, reduction="none")
 
 
+def training_loss(scores, rows, args):
+    values = losses(scores, rows, args)
+    if args.opening_weight == 1:
+        return values.mean()
+    weights = torch.where(rows[:, 79] <= 40, args.opening_weight, 1.0)
+    return (values * weights).sum() / weights.sum()
+
+
 @torch.no_grad()
 def validate(net, args, device):
     if not all(torch.isfinite(p).all() for p in net.parameters()):
         raise ValueError("non-finite model weights")
     # Sufficient statistics for loss, score correlation, and quantization RMSE.
-    stats = np.zeros((4, 8), dtype=np.float64)
+    stats = np.zeros((4, 9), dtype=np.float64)
     for rows in batches(args.data_tool, args.validation, args.batch_size, device):
         scores = net(rows)
         loss = losses(scores, rows, args)
+        baseline = losses(rows[:, 76].float(), rows, args)
         delta = (scores - net(rows, qat=False)).cpu().numpy().astype(np.float64)
         x = scores.cpu().numpy().astype(np.float64)
         y = rows[:, 77].cpu().numpy().astype(np.float64)
         ply = rows[:, 79].cpu().numpy()
-        values = np.stack((np.ones_like(x), loss.cpu().numpy(), delta**2, x, y, x*x, y*y, x*y), axis=1)
+        values = np.stack((np.ones_like(x), loss.cpu().numpy(), baseline.cpu().numpy(),
+                           delta**2, x, y, x*x, y*y, x*y), axis=1)
         stats[0] += values.sum(0)
         for i, mask in enumerate((ply <= 40, (ply > 40) & (ply <= 100), ply > 100), 1):
             stats[i] += values[mask].sum(0)
-    for name, (n, loss, error, x, y, xx, yy, xy) in zip(("all", "1-40", "41-100", "101+"), stats):
+    for name, (n, loss, baseline, error, x, y, xx, yy, xy) in zip(("all", "1-40", "41-100", "101+"), stats):
         if n:
             denom = math.sqrt(max(0, n*xx - x*x) * max(0, n*yy - y*y))
             corr = (n*xy - x*y) / denom if denom else math.nan
             print(f"  validation {name}: n={int(n):,} loss={loss/n:.6f} "
-                  f"r={corr:.4f} quantization RMSE={math.sqrt(error/n):.2f}", flush=True)
+                  f"material loss={baseline/n:.6f} r={corr:.4f} quantization RMSE={math.sqrt(error/n):.2f}", flush=True)
 
 
 def save_checkpoint(directory, net, optimizer, args, epoch, batch):
@@ -178,7 +188,7 @@ def train(args, state):
         data = batches(args.data_tool, args.train, args.batch_size, device, args.seed + epoch, skip)
         for step, rows in enumerate(data, skip + 1):
             optimizer.zero_grad(set_to_none=True)
-            loss = losses(net(rows), rows, args).mean()
+            loss = training_loss(net(rows), rows, args)
             loss.backward()
             optimizer.step()
             if step % args.checkpoint_every == 0:
@@ -208,6 +218,7 @@ def main():
     parser.add_argument("--lr", type=float)
     parser.add_argument("--final-lr", type=float)
     parser.add_argument("--temperature", type=float)
+    parser.add_argument("--opening-weight", type=float, help="loss multiplier for positions through ply 40")
     parser.add_argument("--mix", type=float, help="teacher fraction, remaining weight goes to game outcome")
     options = vars(parser.parse_args())
     state = None
@@ -219,10 +230,10 @@ def main():
         options["output"] = str(checkpoint.parent)
         if state["version"] != 1:
             parser.error("unsupported checkpoint version")
-        args = argparse.Namespace(**{**state["args"], **options})
+        args = argparse.Namespace(**{"opening_weight": 1.0, **state["args"], **options})
     else:
         defaults = dict(epochs=10, batch_size=8192, checkpoint_every=1000, seed=42,
-                        lr=0.001, final_lr=0.00001, temperature=600.0, mix=0.75,
+                        lr=0.001, final_lr=0.00001, temperature=600.0, mix=0.75, opening_weight=1.0,
                         device="auto", init=None, data_tool="out/build/nnue-half-kp/sunfish_psv")
         args = argparse.Namespace(**{**defaults, **options})
         for key in ("train", "validation", "output", "data_tool"):
@@ -231,6 +242,8 @@ def main():
             setattr(args, key, str(Path(getattr(args, key)).resolve()))
         if min(args.epochs, args.batch_size, args.checkpoint_every) <= 0 or args.seed < 0:
             parser.error("counts must be positive and seed nonnegative")
+        if not math.isfinite(args.opening_weight) or args.opening_weight <= 0:
+            parser.error("--opening-weight must be positive and finite")
         if not 0 <= args.mix <= 1 or not all(math.isfinite(x) and x > 0 for x in
                                              (args.lr, args.final_lr, args.temperature)):
             parser.error("mix must be in [0, 1], learning rates and temperature must be positive")

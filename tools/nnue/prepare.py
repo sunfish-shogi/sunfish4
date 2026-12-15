@@ -24,7 +24,7 @@ def records(paths, seed):
                     yield key, position, labels
 
 
-def prepare(paths, train, validation, fraction, seed):
+def prepare(paths, train, validation, fraction, seed, holdout=None):
     if train.resolve() == validation.resolve() or train.exists() or validation.exists():
         raise ValueError("choose two distinct, new output files")
     train.parent.mkdir(parents=True, exist_ok=True)
@@ -35,18 +35,29 @@ def prepare(paths, train, validation, fraction, seed):
         # without sorting in RAM. Compare all 32 bytes even on hash collisions.
         db.execute("PRAGMA journal_mode=OFF")
         db.execute("PRAGMA cache_size=-65536")
-        db.execute("CREATE TABLE samples (hash BLOB, pos BLOB, labels BLOB, "
+        db.execute("CREATE TABLE samples (hash BLOB, pos BLOB, labels BLOB, held_out INTEGER, "
                    "PRIMARY KEY(hash, pos)) WITHOUT ROWID")
-        db.executemany("INSERT OR IGNORE INTO samples VALUES (?, ?, ?)",
-                       records(paths, str(seed).encode()))
+        key = str(seed).encode()
+        db.executemany("INSERT OR IGNORE INTO samples VALUES (?, ?, ?, 0)", records(paths, key))
         size = db.total_changes
-        if size < 2:
-            raise ValueError("need at least two distinct positions")
-        split = max(1, min(size - 1, round(size * fraction)))
+        if holdout:
+            # Keep shared openings in training. A held-out game can contribute
+            # only positions absent from the entire training corpus.
+            db.executemany("INSERT OR IGNORE INTO samples VALUES (?, ?, ?, 1)",
+                           records(holdout, key))
+            split = db.total_changes - size
+            if not size or not split:
+                raise ValueError("need training data and distinct positions in the holdout games")
+            size = db.total_changes
+        else:
+            if size < 2:
+                raise ValueError("need at least two distinct positions")
+            split = max(1, min(size - 1, round(size * fraction)))
         with train.open("xb") as training, validation.open("xb") as held_out:
-            for i, (position, labels) in enumerate(db.execute(
-                    "SELECT pos, labels FROM samples ORDER BY hash, pos")):
-                (held_out if i < split else training).write(position + labels)
+            for i, (position, labels, reserved) in enumerate(db.execute(
+                    "SELECT pos, labels, held_out FROM samples ORDER BY hash, pos")):
+                validate = reserved if holdout else i < split
+                (held_out if validate else training).write(position + labels)
         print(f"{size - split:,} training and {split:,} validation positions")
 
 
@@ -55,12 +66,15 @@ if __name__ == "__main__":
     parser.add_argument("inputs", type=Path, nargs="+")
     parser.add_argument("--train", type=Path, required=True)
     parser.add_argument("--validation", type=Path, required=True)
-    parser.add_argument("--validation-fraction", type=float, default=0.1)
+    split = parser.add_mutually_exclusive_group()
+    split.add_argument("--validation-fraction", type=float, default=0.1)
+    split.add_argument("--holdout", type=Path, action="append", metavar="FILE",
+                       help="use separately generated games for validation (repeatable)")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if not 0 < args.validation_fraction < 1:
         parser.error("--validation-fraction must be between zero and one")
     try:
-        prepare(args.inputs, args.train, args.validation, args.validation_fraction, args.seed)
+        prepare(args.inputs, args.train, args.validation, args.validation_fraction, args.seed, args.holdout)
     except (ValueError, OSError, sqlite3.Error) as error:
         parser.error(str(error))
