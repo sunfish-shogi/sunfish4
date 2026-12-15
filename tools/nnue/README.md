@@ -72,7 +72,11 @@ with the default mirrored HalfKP build. Generate 40-byte PackedSfenValue
 records, split and shuffle with `prepare.py`, then train with `train.py`
 using NumPy and PyTorch. The trainer combines search scores with game
 outcomes and exports the same 32-unit weights as the engine.
-Use `--resume PATH/checkpoint.pt` to continue a run with its optimizer state.
+Use `stats.py` to inspect label distributions and duplicate counts. Each run
+writes `history.csv` and the best validation weights under `best/`.
+Use `--resume PATH/checkpoint.pt` to restore the optimizer and history.
+For a [mix comparison](MIX_EXPERIMENT.md), fix `--validation-mix` across
+runs and evaluate their exported weights with `compare.py` on a separate set.
 
 ## Learning from recorded moves
 

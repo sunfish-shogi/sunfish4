@@ -2,6 +2,7 @@
 """Train the mirrored HalfKP evaluator on self-play PSV records."""
 
 import argparse
+import csv
 import hashlib
 import math
 from pathlib import Path
@@ -74,10 +75,12 @@ def batches(tool, path, batch_size, device, seed=None, skip=0):
             raise ValueError(f"{path}: failed to decode PSV data")
 
 
-def losses(scores, rows, args):
+def losses(scores, rows, args, mix=None):
+    if mix is None:
+        mix = args.mix
     teacher = torch.sigmoid(rows[:, 77].float() / args.temperature)
     outcome = (rows[:, 78].float() + 1) * 0.5
-    target = args.mix * teacher + (1 - args.mix) * outcome
+    target = mix * teacher + (1 - mix) * outcome
     return F.binary_cross_entropy_with_logits(scores / args.temperature, target, reduction="none")
 
 
@@ -90,34 +93,63 @@ def training_loss(scores, rows, args):
 
 
 @torch.no_grad()
-def validate(net, args, device):
+def validate(net, args, device, verbose=True):
     if not all(torch.isfinite(p).all() for p in net.parameters()):
         raise ValueError("non-finite model weights")
-    # Sufficient statistics for loss, score correlation, and quantization RMSE.
-    stats = np.zeros((4, 9), dtype=np.float64)
+    # Use one fixed validation target across runs, even when the training mix changes.
+    stats = np.zeros((4, 12), dtype=np.float64)
     for rows in batches(args.data_tool, args.validation, args.batch_size, device):
         scores = net(rows)
-        loss = losses(scores, rows, args)
-        baseline = losses(rows[:, 76].float(), rows, args)
-        delta = (scores - net(rows, qat=False)).cpu().numpy().astype(np.float64)
-        x = scores.cpu().numpy().astype(np.float64)
-        y = rows[:, 77].cpu().numpy().astype(np.float64)
-        ply = rows[:, 79].cpu().numpy()
-        values = np.stack((np.ones_like(x), loss.cpu().numpy(), baseline.cpu().numpy(),
-                           delta**2, x, y, x*x, y*y, x*y), axis=1)
+        loss = losses(scores, rows, args, args.validation_mix)
+        baseline = losses(rows[:, 76].float(), rows, args, args.validation_mix)
+        teacher = losses(scores, rows, args, 1.0)
+        outcome = losses(scores, rows, args, 0.0)
+        delta = scores - net(rows, qat=False)
+        metrics = torch.stack((loss, baseline, teacher, outcome, delta, scores,
+                               rows[:, 77].float(), rows[:, 79].float()))
+        loss, base, teacher, outcome, delta, x, y, ply = metrics.cpu().numpy().astype(np.float64)
+        values = np.stack((np.ones_like(x), loss, base, teacher, outcome, delta**2,
+                           (x-y)**2, x, y, x*x, y*y, x*y), axis=1)
         stats[0] += values.sum(0)
         for i, mask in enumerate((ply <= 40, (ply > 40) & (ply <= 100), ply > 100), 1):
             stats[i] += values[mask].sum(0)
-    for name, (n, loss, baseline, error, x, y, xx, yy, xy) in zip(("all", "1-40", "41-100", "101+"), stats):
-        if n:
-            denom = math.sqrt(max(0, n*xx - x*x) * max(0, n*yy - y*y))
-            corr = (n*xy - x*y) / denom if denom else math.nan
-            print(f"  validation {name}: n={int(n):,} loss={loss/n:.6f} "
-                  f"material loss={baseline/n:.6f} r={corr:.4f} quantization RMSE={math.sqrt(error/n):.2f}", flush=True)
+    results = []
+    for stage, totals in zip(("all", "1-40", "41-100", "101+"), stats):
+        n, loss, base, teacher, outcome, error, squared, x, y, xx, yy, xy = totals.tolist()
+        if not n:
+            continue
+        denom = math.sqrt(max(0, n*xx - x*x) * max(0, n*yy - y*y))
+        corr = (n*xy - x*y) / denom if denom else math.nan
+        results.append(dict(stage=stage, positions=int(n), validation_loss=loss/n,
+                            material_loss=base/n, teacher_loss=teacher/n, outcome_loss=outcome/n,
+                            teacher_rmse=math.sqrt(squared/n), correlation=corr,
+                            quantization_rmse=math.sqrt(error/n)))
+        if verbose:
+            print(f"  validation {stage}: n={int(n):,} loss={loss/n:.6f} material loss={base/n:.6f} "
+                  f"teacher={teacher/n:.6f} outcome={outcome/n:.6f} r={corr:.4f} "
+                  f"teacher RMSE={math.sqrt(squared/n):.2f} quantization RMSE={math.sqrt(error/n):.2f}",
+                  flush=True)
+    return results
 
 
-def save_checkpoint(directory, net, optimizer, args, epoch, batch):
-    state = dict(version=1, args=vars(args), model=net.state_dict(),
+def record_validation(progress, net, args, device, epoch, lr=None, train_loss=None):
+    metrics = validate(net, args, device)
+    loss = metrics[0]["validation_loss"]
+    if not math.isfinite(loss):
+        raise ValueError("non-finite validation loss")
+    if loss < progress["best_loss"]:
+        progress.update(best_loss=loss, best_epoch=epoch,
+                        best_weights=torch.frombuffer(bytearray(net.export()), dtype=torch.uint8))
+    for row in metrics:
+        progress["history"].append(dict(epoch=epoch, lr=lr, mix=args.mix,
+                                        validation_mix=args.validation_mix,
+                                        train_loss=train_loss if row["stage"] == "all" else None,
+                                        best_epoch=progress["best_epoch"], **row))
+    print(f"  best epoch={progress['best_epoch']} loss={progress['best_loss']:.6f}", flush=True)
+
+
+def save_checkpoint(directory, net, optimizer, args, progress, epoch, batch):
+    state = dict(version=2, args=vars(args), model=net.state_dict(), progress=progress,
                  optimizer=optimizer.state_dict(), epoch=epoch, batch=batch,
                  torch_rng=torch.get_rng_state())
     tmp = directory / "checkpoint.pt.tmp"
@@ -125,10 +157,29 @@ def save_checkpoint(directory, net, optimizer, args, epoch, batch):
     tmp.replace(directory / "checkpoint.pt")
 
 
-def export(directory, net):
+def write_weights(directory, data):
+    directory.mkdir(parents=True, exist_ok=True)
     tmp = directory / (MODEL.filename + ".tmp")
-    tmp.write_bytes(net.export())
+    tmp.write_bytes(data)
     tmp.replace(directory / MODEL.filename)
+
+
+def publish(directory, progress):
+    # The checkpoint is authoritative. Rebuild both outputs on resume so a
+    # crash between renames cannot leave duplicate epochs or stale best weights.
+    if not progress["history"]:
+        return
+    write_weights(directory / "best", progress["best_weights"].numpy().tobytes())
+    tmp = directory / "history.csv.tmp"
+    with tmp.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=progress["history"][0].keys())
+        writer.writeheader()
+        writer.writerows(progress["history"])
+    tmp.replace(directory / "history.csv")
+
+
+def stopped(progress, epoch, patience):
+    return patience > 0 and epoch - progress["best_epoch"] >= patience
 
 
 def fingerprint(path):
@@ -140,12 +191,16 @@ def fingerprint(path):
 
 
 def train(args, state):
+    if getattr(args, "validation_mix", None) is None:
+        args.validation_mix = args.mix
+    args.patience = getattr(args, "patience", 0)
     device = args.device
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     directory = Path(args.output)
     directory.mkdir(parents=True, exist_ok=True)
-    if not state and any((directory / f).exists() for f in ("checkpoint.pt", MODEL.filename)):
+    outputs = ("checkpoint.pt", MODEL.filename, "history.csv", Path("best") / MODEL.filename)
+    if not state and any((directory / f).exists() for f in outputs):
         raise ValueError("output already contains training results, use --resume or a new directory")
     for path in (args.train, args.validation):
         size = Path(path).stat().st_size
@@ -166,19 +221,32 @@ def train(args, state):
     net = HalfKP(params).to(device)
     optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)
     start = skip = 0
+    progress = dict(best_loss=math.inf, best_epoch=0, history=[], train_sum=0.0, seen=0)
     if state:
         net.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         torch.set_rng_state(state["torch_rng"])
         start, skip = state["epoch"], state["batch"]
-        if start == args.epochs:
-            export(directory, net)
+        if state["version"] == 2:
+            progress = state["progress"]
+        else:
+            # Old checkpoints have no validation history or partial training loss.
+            progress["best_epoch"] = start
+            if skip:
+                progress["train_sum"] = None
+            else:
+                record_validation(progress, net, args, device, start)
+        publish(directory, progress)
+        if not skip and start:
+            write_weights(directory, net.export())
+        if start == args.epochs or stopped(progress, start, args.patience):
             print("Training already complete")
             return
     else:
         print(f"Initial model on {device}", flush=True)
-        validate(net, args, device)
-        save_checkpoint(directory, net, optimizer, args, 0, 0)
+        record_validation(progress, net, args, device, 0)
+        save_checkpoint(directory, net, optimizer, args, progress, 0, 0)
+        publish(directory, progress)
 
     for epoch in range(start, args.epochs):
         lr = args.lr * (args.final_lr / args.lr) ** (epoch / max(1, args.epochs - 1))
@@ -186,20 +254,31 @@ def train(args, state):
             group["lr"] = lr
         print(f"Epoch {epoch + 1}/{args.epochs} on {device}, lr={lr:.6g}, skipping {skip} batches", flush=True)
         data = batches(args.data_tool, args.train, args.batch_size, device, args.seed + epoch, skip)
+        running = torch.tensor(progress["train_sum"] or 0.0, device=device)
         for step, rows in enumerate(data, skip + 1):
             optimizer.zero_grad(set_to_none=True)
             loss = training_loss(net(rows), rows, args)
             loss.backward()
             optimizer.step()
+            running += loss.detach() * len(rows)
+            progress["seen"] += len(rows)
             if step % args.checkpoint_every == 0:
                 if not torch.isfinite(loss):
                     raise ValueError("non-finite training loss")
-                save_checkpoint(directory, net, optimizer, args, epoch, step)
+                if progress["train_sum"] is not None:
+                    progress["train_sum"] = running.item()
+                save_checkpoint(directory, net, optimizer, args, progress, epoch, step)
                 print(f"  checkpoint at batch {step:,}, loss={loss.item():.6f}", flush=True)
         skip = 0
-        validate(net, args, device)
-        export(directory, net)
-        save_checkpoint(directory, net, optimizer, args, epoch + 1, 0)
+        mean = running.item() / progress["seen"] if progress["train_sum"] is not None else None
+        progress.update(train_sum=0.0, seen=0)
+        record_validation(progress, net, args, device, epoch + 1, lr, mean)
+        save_checkpoint(directory, net, optimizer, args, progress, epoch + 1, 0)
+        write_weights(directory, net.export())
+        publish(directory, progress)
+        if stopped(progress, epoch + 1, args.patience):
+            print(f"Early stopping after {args.patience} epochs without improvement")
+            break
 
 
 def main():
@@ -219,6 +298,8 @@ def main():
     parser.add_argument("--final-lr", type=float)
     parser.add_argument("--temperature", type=float)
     parser.add_argument("--opening-weight", type=float, help="loss multiplier for positions through ply 40")
+    parser.add_argument("--patience", type=int, help="stop after N unimproved epochs (0 disables)")
+    parser.add_argument("--validation-mix", type=float, help="fixed validation teacher fraction (default: --mix)")
     parser.add_argument("--mix", type=float, help="teacher fraction, remaining weight goes to game outcome")
     options = vars(parser.parse_args())
     state = None
@@ -228,11 +309,11 @@ def main():
         checkpoint = Path(options.pop("resume")).resolve()
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         options["output"] = str(checkpoint.parent)
-        if state["version"] != 1:
+        if state["version"] not in (1, 2):
             parser.error("unsupported checkpoint version")
         args = argparse.Namespace(**{"opening_weight": 1.0, **state["args"], **options})
     else:
-        defaults = dict(epochs=10, batch_size=8192, checkpoint_every=1000, seed=42,
+        defaults = dict(epochs=10, patience=0, batch_size=8192, checkpoint_every=1000, seed=42,
                         lr=0.001, final_lr=0.00001, temperature=600.0, mix=0.75, opening_weight=1.0,
                         device="auto", init=None, data_tool="out/build/nnue-half-kp/sunfish_psv")
         args = argparse.Namespace(**{**defaults, **options})
@@ -242,6 +323,8 @@ def main():
             setattr(args, key, str(Path(getattr(args, key)).resolve()))
         if min(args.epochs, args.batch_size, args.checkpoint_every) <= 0 or args.seed < 0:
             parser.error("counts must be positive and seed nonnegative")
+        if args.patience < 0 or not 0 <= getattr(args, "validation_mix", args.mix) <= 1:
+            parser.error("patience must be nonnegative and validation mix must be in [0, 1]")
         if not math.isfinite(args.opening_weight) or args.opening_weight <= 0:
             parser.error("--opening-weight must be positive and finite")
         if not 0 <= args.mix <= 1 or not all(math.isfinite(x) and x > 0 for x in

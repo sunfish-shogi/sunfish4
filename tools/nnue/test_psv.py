@@ -2,6 +2,7 @@
 
 from argparse import Namespace
 from contextlib import redirect_stdout
+import csv
 import io
 import os
 from pathlib import Path
@@ -13,7 +14,9 @@ from unittest.mock import patch
 import numpy as np
 import torch
 
+import compare
 import prepare
+import stats
 import train
 
 
@@ -119,6 +122,59 @@ class Pipeline(unittest.TestCase):
         args.opening_weight = 1.0
         self.assertAlmostEqual(train.training_loss(scores, rows, args).item(), ((a + b + c) / 3).item())
 
+    def test_statistics(self):
+        report = stats.analyze([self.data, self.data])
+        self.assertIsNone(report["101+"])
+        self.assertEqual(report["all"]["unique"], 5)
+        self.assertEqual(report["all"]["duplicate_rate"], 0.5)
+        self.assertEqual(report["1-40"]["black_wins"], 4)
+        self.assertEqual(report["1-40"]["white_wins"], 6)
+        self.assertEqual(report["all"]["by_turn"]["white"]["mean_black_score"], 171)
+        self.assertEqual(report["all"]["by_turn"]["black"]["mean_black_score"], -171)
+        rows = np.fromfile(self.data, dtype=stats.RECORD)
+        rows["ply"] = [1, 40, 41, 100, 101]
+        rows["score"] = [-32768, 0, 70, 100, 123]
+        rows.tofile(self.data)
+        report = stats.analyze([self.data], duplicates=False)
+        self.assertNotIn("unique", report["all"])
+        self.assertEqual(report["all"]["abs_score"]["max"], 32768)
+        self.assertEqual(report["all"]["abs_score"]["median"], 100)
+        self.assertEqual([report[k]["positions"] for k in stats.STAGES], [5, 2, 2, 1])
+        rows["result"][0] = -128
+        rows.tofile(self.data)
+        with self.assertRaises(ValueError):
+            stats.analyze([self.data])
+        self.data.write_bytes(b"x")
+        with self.assertRaises(ValueError):
+            stats.analyze([self.data])
+
+    def test_best_and_patience(self):
+        training, validation = self.root / "train", self.root / "val"
+        prepare.prepare([self.data], training, validation, 0.2, 42)
+        run = self.root / "run"
+        cmd = ["train.py", "--train", str(training), "--validation", str(validation),
+               "--output", str(run), "--data-tool", str(PSV), "--device", "cpu",
+               "--patience", "1", "--epochs", "4", "--mix", "1", "--validation-mix", "0.75"]
+        snapshots = []
+        scores = iter([0.6, 0.5, 0.55])
+
+        def synthetic(net, args, device):
+            snapshots.append(net.export())
+            return [dict(stage="all", validation_loss=next(scores))]
+
+        with redirect_stdout(io.StringIO()), patch("sys.argv", cmd), patch.object(train, "validate", synthetic):
+            train.main()
+        self.assertEqual(len(snapshots), 3)
+        self.assertEqual((run / "best" / train.MODEL.filename).read_bytes(), snapshots[1])
+        self.assertEqual((run / train.MODEL.filename).read_bytes(), snapshots[2])
+        history = (run / "history.csv").read_bytes()
+        (run / "history.csv").write_text("incomplete")
+        (run / "best" / train.MODEL.filename).unlink()
+        with redirect_stdout(io.StringIO()), patch("sys.argv", ["train.py", "--resume", str(run / "checkpoint.pt")]):
+            train.main()
+        self.assertEqual((run / "history.csv").read_bytes(), history)
+        self.assertEqual((run / "best" / train.MODEL.filename).read_bytes(), snapshots[1])
+
     def test_split_and_resume(self):
         training, validation = self.root / "train", self.root / "val"
         prepare.prepare([self.data, self.data], training, validation, 0.2, 42)
@@ -147,6 +203,20 @@ class Pipeline(unittest.TestCase):
                 train.main()
         weights = resumed / train.MODEL.filename
         self.assertEqual(weights.read_bytes(), (run / train.MODEL.filename).read_bytes())
+        for output in ("history.csv", Path("best") / train.MODEL.filename):
+            self.assertEqual((run / output).read_bytes(), (resumed / output).read_bytes())
+        with (resumed / "history.csv").open() as f:
+            history = [row for row in csv.DictReader(f) if row["stage"] == "all"]
+        self.assertEqual([row["epoch"] for row in history], ["0", "1"])
+        self.assertGreater(float(history[1]["train_loss"]), 0)
+        stream = io.StringIO()
+        with patch("sys.argv", ["compare.py", "--test", str(validation), "--data-tool", str(PSV),
+                                str(weights)]), redirect_stdout(stream):
+            compare.main()
+        summary = next(csv.DictReader(io.StringIO(stream.getvalue())))
+        self.assertEqual(summary["validation_loss"], history[1]["validation_loss"])
+        self.assertAlmostEqual(float(summary["validation_loss"]), 0.75 * float(summary["teacher_loss"])
+                               + 0.25 * float(summary["outcome_loss"]), places=6)
         native = subprocess.check_output([PSV, "evaluate", self.data, weights], text=True)
         net = train.HalfKP(train.load_parameters(weights, train.MODEL))
         rows, = train.batches(PSV, self.data, 8, "cpu")
