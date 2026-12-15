@@ -1,7 +1,7 @@
 """Integration checks for the native PSV tools and the CPU trainer."""
 
 from argparse import Namespace
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import csv
 import io
 import os
@@ -95,6 +95,24 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(all(row.split()[5] != "none" for row in rows))
         self.assertGreater(len({row.split()[0] for row in rows[4::6]}), 1)
 
+    def test_balanced_opening(self):
+        cmd = [GEN, "--seed", "9", "--depth", "1", "--nodes", "1", "--positions", "8",
+               "--max-plies", "2", "--random-plies", "1", "--balance-openings",
+               "--opening-margin", "10000", "--opening-candidates"]
+        bad = subprocess.run(cmd + ["1", "--output", self.root / "invalid"], capture_output=True)
+        self.assertNotEqual(bad.returncode, 0)
+        paths = [self.root / "a", self.root / "b"]
+        for path in paths:
+            subprocess.run(cmd + ["4", "--output", path], check=True)
+        self.assertEqual(paths[0].read_bytes(), paths[1].read_bytes())
+        report = stats.analyze(paths, by_ply=2)
+        self.assertEqual(report["all"]["unique"], 5)
+        # With four eligible moves, no position after move one may repeat
+        # until all four games have selected different positions.
+        first, second = report["by_ply"]
+        self.assertEqual((first["unique"], first["most_frequent"]), (1, 8))
+        self.assertEqual((second["unique"], second["most_frequent"]), (4, 2))
+
     def test_separate_games(self):
         training, validation = self.root / "train", self.root / "val"
         games = self.root / "reserved.psv"
@@ -111,6 +129,25 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(positions(validation), sorted([data[120:160], data[160:]]))
         with self.assertRaises(ValueError):
             prepare.prepare([games], self.root / "a", self.root / "b", 0.1, 42, [games])
+
+    def test_stage_mix(self):
+        args = Namespace(mix=0.75, stage_mix=[1.0, 0.9, 0.75], temperature=600, opening_weight=1.0)
+        rows = torch.zeros(6, 80, dtype=torch.int32)
+        rows[:, 79] = torch.tensor([1, 40, 41, 100, 101, 65535])
+        rows[:, 78] = 1
+        scores = torch.full((6,), 600.0, requires_grad=True)
+        actual = train.losses(scores, rows, args)
+        # Teacher score zero gives 0.5, and the observed result is a Black win.
+        target = torch.tensor([0.5, 0.5, 0.55, 0.55, 0.625, 0.625])
+        torch.testing.assert_close(actual, torch.nn.functional.softplus(scores / 600) - target)
+        torch.testing.assert_close(train.losses(scores, rows, args, 0.75), actual[-1].expand(6))
+        train.training_loss(scores, rows, args).backward()
+        self.assertTrue(torch.isfinite(scores.grad).all())
+        base = ["train.py", "--train", "a", "--validation", "b", "--output", "c", "--stage-mix"]
+        for invalid in (["1", "0.9"], ["nan", "0", "0"], ["1", "-1", "1"],
+                        ["1", "1.1", "1"], ["1", "1", "1", "--mix", "0.9"]):
+            with patch("sys.argv", base + invalid), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                train.main()
 
     def test_opening_weight(self):
         args = Namespace(mix=0.75, temperature=600, opening_weight=2.0)
@@ -186,7 +223,7 @@ class Pipeline(unittest.TestCase):
         args = Namespace(train=str(training), validation=str(validation), data_tool=str(PSV),
                          output=str(run), seed=1, init=None, epochs=1, checkpoint_every=10,
                          device="cpu", lr=0.001, final_lr=0.00001, mix=0.75, temperature=600, batch_size=1,
-                         opening_weight=2.0)
+                         opening_weight=2.0, stage_mix=[1.0, 0.9, 0.75])
         save = train.save_checkpoint
 
         def interrupt(*params):
@@ -209,6 +246,8 @@ class Pipeline(unittest.TestCase):
             history = [row for row in csv.DictReader(f) if row["stage"] == "all"]
         self.assertEqual([row["epoch"] for row in history], ["0", "1"])
         self.assertGreater(float(history[1]["train_loss"]), 0)
+        self.assertEqual(history[1]["mix"], "1.0/0.9/0.75")
+        self.assertEqual(history[1]["validation_mix"], "0.75")
         stream = io.StringIO()
         with patch("sys.argv", ["compare.py", "--test", str(validation), "--data-tool", str(PSV),
                                 str(weights)]), redirect_stdout(stream):

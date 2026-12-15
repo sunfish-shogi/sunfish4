@@ -61,7 +61,9 @@ class Group:
                     black_wins=wins, draws=draws, white_wins=losses)
 
 
-def analyze(paths, duplicates=True, temp_dir=None):
+def analyze(paths, duplicates=True, temp_dir=None, by_ply=None):
+    if by_ply is not None and (not duplicates or not 1 <= by_ply <= 65535):
+        raise ValueError("--by-ply needs a limit in [1, 65535] and duplicate counting")
     groups = {stage: Group() for stage in STAGES}
     with tempfile.TemporaryDirectory(dir=temp_dir) as tmp, closing(
             sqlite3.connect(str(Path(tmp) / "unique.db") if duplicates else ":memory:")) as db:
@@ -69,6 +71,9 @@ def analyze(paths, duplicates=True, temp_dir=None):
             db.execute("PRAGMA journal_mode=OFF")
             db.execute("PRAGMA cache_size=-65536")
             db.execute("CREATE TABLE unique_pos (pos BLOB PRIMARY KEY) WITHOUT ROWID")
+        if by_ply:
+            db.execute("CREATE TABLE visits (ply INTEGER, pos BLOB, hits INTEGER, "
+                       "PRIMARY KEY (ply, pos)) WITHOUT ROWID")
         for path in paths:
             with path.open("rb") as stream:
                 while block := stream.read(RECORD.itemsize * 65536):
@@ -81,6 +86,11 @@ def analyze(paths, duplicates=True, temp_dir=None):
                         db.executemany("INSERT OR IGNORE INTO unique_pos VALUES (?)",
                                        ((pos,) for pos in rows["position"].tolist()))
                     ply = rows["ply"]
+                    if by_ply:
+                        early = rows[ply <= by_ply]
+                        db.executemany("INSERT INTO visits VALUES (?, ?, 1) "
+                                       "ON CONFLICT (ply, pos) DO UPDATE SET hits=hits+1",
+                                       zip(early["ply"].tolist(), early["position"].tolist()))
                     groups["all"].add(rows)
                     groups["1-40"].add(rows[ply <= 40])
                     groups["41-100"].add(rows[(ply > 40) & (ply <= 100)])
@@ -90,8 +100,13 @@ def analyze(paths, duplicates=True, temp_dir=None):
             raise ValueError("no positions")
         if duplicates:
             n = result["all"]["positions"]
-            result["all"].update(unique=db.total_changes, duplicates=n-db.total_changes,
-                                 duplicate_rate=(n-db.total_changes)/n)
+            unique = db.execute("SELECT count(*) FROM unique_pos").fetchone()[0] if by_ply else db.total_changes
+            result["all"].update(unique=unique, duplicates=n-unique, duplicate_rate=(n-unique)/n)
+        if by_ply:
+            rows = db.execute("SELECT ply, sum(hits), count(*), max(hits) "
+                              "FROM visits GROUP BY ply ORDER BY ply")
+            result["by_ply"] = [dict(ply=ply, positions=n, unique=u, most_frequent=top,
+                                     duplicate_rate=(n-u)/n) for ply, n, u, top in rows]
         return result
 
 
@@ -102,7 +117,8 @@ def print_summary(result):
               f"({overall['duplicate_rate']:.2%})")
     print("Stage    Positions    Black W/D/L (positions)    Ply p10/50/90    |Score| p10/50/90"
           "    Mean Black score (Black/White to move)")
-    for label, row in result.items():
+    for label in STAGES:
+        row = result[label]
         if row is None:
             continue
         wdl = f"{row['black_wins']}/{row['draws']}/{row['white_wins']}"
@@ -113,16 +129,23 @@ def print_summary(result):
         print(f"{label:<7} {row['positions']:>10,}    {wdl:<25}  {percentiles[0]:<15}  "
               f"{percentiles[1]:<19}  {turns}")
 
+    if "by_ply" in result:
+        print("Ply    Positions      Unique    Duplicates     Most frequent (count)")
+        for row in result["by_ply"]:
+            print(f"{row['ply']:>3} {row['positions']:>12,} {row['unique']:>11,} "
+                  f"{row['duplicate_rate']:>13.2%} {row['most_frequent']:>10,}")
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", nargs="+", type=Path)
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--skip-duplicates", action="store_true", help="skip the temporary disk index")
+    parser.add_argument("--by-ply", type=int, metavar="N", help="count unique positions per ply through N")
     parser.add_argument("--temp-dir", type=Path)
     args = parser.parse_args()
     try:
-        result = analyze(args.inputs, not args.skip_duplicates, args.temp_dir)
+        result = analyze(args.inputs, not args.skip_duplicates, args.temp_dir, args.by_ply)
         if args.json:
             print(json.dumps(result, indent=2))
         else:

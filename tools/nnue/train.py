@@ -20,6 +20,7 @@ from network import quantize, weight_bytes
 MODEL = MODELS["MIRRORED_HALF_KP"]
 SCORE_LIMIT = 15000 - 256
 CHUNK_BATCHES = 8
+STAGES = ("1-40", "41-100", "101+")
 
 
 def quantized(value):
@@ -77,7 +78,12 @@ def batches(tool, path, batch_size, device, seed=None, skip=0):
 
 def losses(scores, rows, args, mix=None):
     if mix is None:
-        mix = args.mix
+        if getattr(args, "stage_mix", None) is not None:
+            opening, middle, end = args.stage_mix
+            ply = rows[:, 79]
+            mix = torch.where(ply <= 40, opening, torch.where(ply <= 100, middle, end))
+        else:
+            mix = args.mix
     teacher = torch.sigmoid(rows[:, 77].float() / args.temperature)
     outcome = (rows[:, 78].float() + 1) * 0.5
     target = mix * teacher + (1 - mix) * outcome
@@ -114,7 +120,7 @@ def validate(net, args, device, verbose=True):
         for i, mask in enumerate((ply <= 40, (ply > 40) & (ply <= 100), ply > 100), 1):
             stats[i] += values[mask].sum(0)
     results = []
-    for stage, totals in zip(("all", "1-40", "41-100", "101+"), stats):
+    for stage, totals in zip(("all", *STAGES), stats):
         n, loss, base, teacher, outcome, error, squared, x, y, xx, yy, xy = totals.tolist()
         if not n:
             continue
@@ -140,8 +146,12 @@ def record_validation(progress, net, args, device, epoch, lr=None, train_loss=No
     if loss < progress["best_loss"]:
         progress.update(best_loss=loss, best_epoch=epoch,
                         best_weights=torch.frombuffer(bytearray(net.export()), dtype=torch.uint8))
+    mixes = {}
+    if getattr(args, "stage_mix", None) is not None:
+        mixes = dict(zip(STAGES, args.stage_mix))
+        mixes["all"] = "/".join(map(str, args.stage_mix))
     for row in metrics:
-        progress["history"].append(dict(epoch=epoch, lr=lr, mix=args.mix,
+        progress["history"].append(dict(epoch=epoch, lr=lr, mix=mixes.get(row["stage"], args.mix),
                                         validation_mix=args.validation_mix,
                                         train_loss=train_loss if row["stage"] == "all" else None,
                                         best_epoch=progress["best_epoch"], **row))
@@ -149,7 +159,9 @@ def record_validation(progress, net, args, device, epoch, lr=None, train_loss=No
 
 
 def save_checkpoint(directory, net, optimizer, args, progress, epoch, batch):
-    state = dict(version=2, args=vars(args), model=net.state_dict(), progress=progress,
+    # Older trainers must not silently resume a staged run with a constant mix.
+    version = 3 if getattr(args, "stage_mix", None) is not None else 2
+    state = dict(version=version, args=vars(args), model=net.state_dict(), progress=progress,
                  optimizer=optimizer.state_dict(), epoch=epoch, batch=batch,
                  torch_rng=torch.get_rng_state())
     tmp = directory / "checkpoint.pt.tmp"
@@ -227,7 +239,7 @@ def train(args, state):
         optimizer.load_state_dict(state["optimizer"])
         torch.set_rng_state(state["torch_rng"])
         start, skip = state["epoch"], state["batch"]
-        if state["version"] == 2:
+        if state["version"] >= 2:
             progress = state["progress"]
         else:
             # Old checkpoints have no validation history or partial training loss.
@@ -299,8 +311,12 @@ def main():
     parser.add_argument("--temperature", type=float)
     parser.add_argument("--opening-weight", type=float, help="loss multiplier for positions through ply 40")
     parser.add_argument("--patience", type=int, help="stop after N unimproved epochs (0 disables)")
-    parser.add_argument("--validation-mix", type=float, help="fixed validation teacher fraction (default: --mix)")
-    parser.add_argument("--mix", type=float, help="teacher fraction, remaining weight goes to game outcome")
+    parser.add_argument("--validation-mix", type=float,
+                        help="fixed validation teacher fraction (default: --mix or 0.75 with --stage-mix)")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--mix", type=float, help="teacher fraction, remaining weight goes to game outcome")
+    target.add_argument("--stage-mix", type=float, nargs=3, metavar=("OPENING", "MIDDLE", "END"),
+                        help="training teacher fractions for plies 1-40, 41-100 and 101+")
     options = vars(parser.parse_args())
     state = None
     if "resume" in options:
@@ -309,7 +325,7 @@ def main():
         checkpoint = Path(options.pop("resume")).resolve()
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         options["output"] = str(checkpoint.parent)
-        if state["version"] not in (1, 2):
+        if state["version"] not in (1, 2, 3):
             parser.error("unsupported checkpoint version")
         args = argparse.Namespace(**{"opening_weight": 1.0, **state["args"], **options})
     else:
@@ -327,6 +343,8 @@ def main():
             parser.error("patience must be nonnegative and validation mix must be in [0, 1]")
         if not math.isfinite(args.opening_weight) or args.opening_weight <= 0:
             parser.error("--opening-weight must be positive and finite")
+        if any(not 0 <= value <= 1 for value in getattr(args, "stage_mix", ())):
+            parser.error("--stage-mix requires three fractions in [0, 1]")
         if not 0 <= args.mix <= 1 or not all(math.isfinite(x) and x > 0 for x in
                                              (args.lr, args.final_lr, args.temperature)):
             parser.error("mix must be in [0, 1], learning rates and temperature must be positive")

@@ -77,6 +77,9 @@ writes `history.csv` and the best validation weights under `best/`.
 Use `--resume PATH/checkpoint.pt` to restore the optimizer and history.
 For a [mix comparison](MIX_EXPERIMENT.md), fix `--validation-mix` across
 runs and evaluate their exported weights with `compare.py` on a separate set.
+See the [stage experiment](STAGE_EXPERIMENT.md) for training with
+`--stage-mix 1.0 0.9 0.75` and spreading opening choices across less frequently
+visited positions with `--balance-openings`. Both features are opt-in.
 
 ## Learning from recorded moves
 

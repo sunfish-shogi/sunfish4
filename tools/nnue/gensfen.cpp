@@ -38,6 +38,7 @@ struct Options {
   std::string weights = Evaluator::weightsFileName();
   bool resume = false;
   bool quiet = false;
+  bool balanceOpenings = false;
 };
 
 bool parse(int argc, char** argv, Options& opt) {
@@ -45,6 +46,7 @@ bool parse(int argc, char** argv, Options& opt) {
     const std::string key = argv[i];
     if (key == "--resume") opt.resume = true;
     else if (key == "--quiet") opt.quiet = true;
+    else if (key == "--balance-openings") opt.balanceOpenings = true;
     else if (++i == argc) return false;
     else if (key == "--output") opt.output = argv[i];
     else if (key == "--starts") opt.starts = argv[i];
@@ -66,6 +68,7 @@ bool parse(int argc, char** argv, Options& opt) {
     }
   }
   return opt.positions && !opt.output.empty() && opt.depth > 0 && opt.depth < PV::MaxSize &&
+         (!opt.balanceOpenings || opt.openingCandidates >= 2) &&
          opt.openingCandidates <= 32 && (!opt.openingCandidates || opt.randomPlies) &&
          opt.threads > 0 && opt.threads <= 256 && opt.maxPlies <= 4096 && opt.randomPlies < opt.maxPlies;
 }
@@ -138,6 +141,43 @@ Move randomMove(Position& pos, std::mt19937& rng) {
   return Move::none();
 }
 
+// Count positions after a candidate move, sharing transpositions across games.
+// A collision evicts one count. This bounded table never affects search scores.
+class OpeningVisits {
+  struct Entry {
+    Zobrist::Type hash;
+    unsigned count;
+  };
+  std::vector<Entry> entries_;
+  std::mutex mutex_;
+
+public:
+  explicit OpeningVisits(bool enabled) : entries_(enabled ? 1u << 18 : 0) {}
+
+  bool enabled() const { return !entries_.empty(); }
+
+  using Candidate = std::pair<Move, Zobrist::Type>;
+
+  Move select(std::vector<Candidate>& candidates, std::mt19937& rng) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    unsigned minimum = 0;
+    size_t tied = 0;
+    for (const auto& candidate : candidates) {
+      const auto hash = candidate.second;
+      const auto& entry = entries_[hash % entries_.size()];
+      const unsigned count = entry.hash == hash ? entry.count : 0;
+      if (!tied || count < minimum) {
+        minimum = count;
+        tied = 0;
+      }
+      if (count == minimum) candidates[tied++] = candidate;
+    }
+    const auto& chosen = candidates[std::uniform_int_distribution<size_t>(0, tied - 1)(rng)];
+    entries_[chosen.second % entries_.size()] = {chosen.second, minimum + 1};
+    return chosen.first;
+  }
+};
+
 // MultiPV may report a partial next iteration when the node limit fires.
 // Only sample from the depth returned by the completed search.
 class OpeningLines : public SearchHandler {
@@ -152,7 +192,8 @@ public:
     if (pv.size()) lines_[depth].emplace_back(pv.getMove(0), score.raw());
   }
 
-  Move choose(const SearchResult& best, int margin, std::mt19937& rng) const {
+  Move choose(const SearchResult& best, int margin, std::mt19937& rng,
+              Position& position, OpeningVisits& visits) const {
     auto it = lines_.find(best.depth);
     if (it == lines_.end()) return best.move;
     const auto& lines = it->second;
@@ -162,7 +203,19 @@ public:
       ++count;
     }
     if (!count) return best.move;
-    return lines[std::uniform_int_distribution<size_t>(0, count - 1)(rng)].first;
+    if (!visits.enabled()) {
+      return lines[std::uniform_int_distribution<size_t>(0, count - 1)(rng)].first;
+    }
+    std::vector<OpeningVisits::Candidate> candidates;
+    candidates.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+      const Move move = lines[i].first;
+      Piece captured;
+      if (!position.doMove(move, captured)) continue;
+      candidates.emplace_back(move, position.getHash());
+      position.undoMove(move, captured);
+    }
+    return candidates.empty() ? best.move : visits.select(candidates, rng);
   }
 
 private:
@@ -201,7 +254,7 @@ bool sample(Searcher& searcher, Position pos, unsigned ply, const Options& opt, 
 }
 
 bool play(const Options& opt, const Start& start, Searcher& searcher,
-          std::mt19937& rng, std::vector<Psv>& rows, const std::atomic<bool>& finished) {
+          std::mt19937& rng, OpeningVisits& visits, std::vector<Psv>& rows, const std::atomic<bool>& finished) {
   Record game;
   game.initialPosition = start.position;
   Position pos = start.position;
@@ -244,7 +297,9 @@ bool play(const Options& opt, const Start& start, Searcher& searcher,
         break;
       }
       // Keep the best move and its score as the teacher even when playing an alternative.
-      if (opening && !move.isNone()) move = lines.choose(result, opt.openingMargin, rng);
+      if (opening && !move.isNone()) {
+        move = lines.choose(result, opt.openingMargin, rng, pos, visits);
+      }
       if (!move.isNone() && !sample(searcher, pos, start.ply + n, opt, rows)) return false;
     }
     if (move.isNone()) {
@@ -262,6 +317,7 @@ bool play(const Options& opt, const Start& start, Searcher& searcher,
 
 bool generate(const Options& opt, FILE* file, unsigned written, const std::vector<Start>& starts) {
   std::mutex output;
+  OpeningVisits visits(opt.balanceOpenings);
   std::atomic<bool> finished{written >= opt.positions};
   std::atomic<bool> failed{false};
   const unsigned initial = written;
@@ -294,7 +350,7 @@ bool generate(const Options& opt, FILE* file, unsigned written, const std::vecto
     unsigned emptyGames = 0;
     while (!finished && !interrupted) {
       std::vector<Psv> rows;
-      const bool ok = play(opt, starts[choose(rng)], searcher, rng, rows, finished);
+      const bool ok = play(opt, starts[choose(rng)], searcher, rng, visits, rows, finished);
       std::lock_guard<std::mutex> lock(output);
       if (finished || interrupted) break;
       if (!ok || (rows.empty() && ++emptyGames >= 32)) {
@@ -335,7 +391,7 @@ int main(int argc, char** argv) {
   if (!parse(argc, argv, opt)) {
     std::cerr << "Usage: sunfish_gensfen --positions N --output FILE [--weights FILE] [--starts SFEN_FILE]\n"
                  "  [--depth 10] [--nodes 10000] [--threads 1] [--random-plies 12] [--max-plies 320]\n"
-                 "  [--opening-candidates 0] [--opening-margin 80] [--seed N] [--quiet] [--resume]\n";
+                 "  [--opening-candidates 0] [--opening-margin 80] [--balance-openings] [--seed N] [--quiet] [--resume]\n";
     return 1;
   }
   CoreUtil::initialize();
