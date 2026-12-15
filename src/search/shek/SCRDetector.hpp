@@ -13,6 +13,7 @@
 namespace sunfish {
 
 struct Record;
+class ShekTable;
 struct Tree;
 
 enum class SCRState {
@@ -41,7 +42,7 @@ public:
     length_ = 0;
   }
 
-  void registerRecord(const Record& record);
+  void registerRecord(const Record& record, ShekTable* table = nullptr);
 
   SCRState detectShort(const Tree& tree) const;
 

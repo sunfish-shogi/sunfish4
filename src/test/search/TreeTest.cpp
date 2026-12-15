@@ -7,6 +7,7 @@
 #include "search/tree/Tree.hpp"
 #include "search/tt/TT.hpp"
 #include "core/util/PositionUtil.hpp"
+#include "core/record/Record.hpp"
 
 using namespace sunfish;
 
@@ -46,6 +47,23 @@ TEST(TreeTest, testInitializeTree) {
   ASSERT_EQ(Score::invalid(), tree.nodes[0].score);
   ASSERT_EQ(Move::none(), tree.nodes[0].killerMove1);
   ASSERT_EQ(Move::none(), tree.nodes[0].killerMove2);
+}
+
+TEST(TreeTest, testHistoryBetweenRoots) {
+  Tree tree;
+  Record game;
+  game.initialPosition = Position(Position::Handicap::Even);
+  Position pos = game.initialPosition;
+  game.moveList.emplace_back(Square::s77(), Square::s76(), false);
+  Piece captured;
+  ASSERT_TRUE(pos.doMove(game.moveList.back(), captured));
+  for (int i = 0; i < 4; ++i) {
+    initializeTree(tree, pos, g_eval, &game);
+    ASSERT_EQ(ShekState::Equal, tree.shekTable.check(game.initialPosition));
+    ASSERT_EQ(ShekState::None, tree.shekTable.check(pos));
+  }
+  initializeTree(tree, pos, g_eval, nullptr);
+  ASSERT_EQ(ShekState::None, tree.shekTable.check(game.initialPosition));
 }
 
 TEST(TreeTest, testVisit) {

@@ -9,6 +9,7 @@
 #include "search/shek/ShekSlots.hpp"
 #include "search/table/HashTable.hpp"
 #include "core/position/Position.hpp"
+#include <vector>
 
 namespace sunfish {
 
@@ -22,6 +23,20 @@ public:
   ShekTable() : HashTable<ShekSlots>(Width) {}
   ShekTable(const ShekTable&) = delete;
   ShekTable(ShekTable&&) = delete;
+
+  // Search nodes are released on undo, including interrupted searches.
+  // Between roots only the buckets populated by the game record remain.
+  void clearHistory() {
+    for (auto hash : history_) {
+      getElement(hash) = Element();
+    }
+    history_.clear();
+  }
+
+  void retainHistory(const Position& position) {
+    history_.push_back(position.getBoardHash());
+    retain(position, false);
+  }
 
   ShekState check(const Position& position) {
     auto hash = position.getBoardHash();
@@ -67,6 +82,8 @@ public:
     }
   }
 
+private:
+  std::vector<Zobrist::Type> history_;
 };
 
 } // namespace sunfish

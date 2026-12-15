@@ -10,32 +10,6 @@
 #include "logger/Logger.hpp"
 #include <sstream>
 
-namespace {
-
-using namespace sunfish;
-
-void initializeShekTable(ShekTable& shekTable,
-                         const Record* record) {
-  shekTable.clear();
-
-  if (record == nullptr) {
-    return;
-  }
-
-  Position pos = record->initialPosition;
-  for (auto& move : record->moveList) {
-    shekTable.retain(pos, false);
-
-    Piece captured;
-    if (!pos.doMove(move, captured)) {
-      LOG(error) << "illegal move: " << move.toString();
-      return;
-    }
-  }
-}
-
-} // namespace
-
 namespace sunfish {
 
 void insertRootPV(std::list<RootPV>& rootPVs, Move move, int depth, const PV& pv, Score score, int capacity) {
@@ -71,12 +45,10 @@ void initializeTree(Tree& tree,
   tree.nodes[0].killerMove2 = Move::none();
   tree.nodes[0].excludedMove = Move::none();
 
-  // SHEK
-  initializeShekTable(tree.shekTable, record);
-
-  // successive checks repetition detector
+  // Populate both repetition detectors in one pass over the played moves.
+  tree.shekTable.clearHistory();
   if (record != nullptr) {
-    tree.scr.registerRecord(*record);
+    tree.scr.registerRecord(*record, &tree.shekTable);
   } else {
     tree.scr.clear();
   }

@@ -12,12 +12,13 @@
 
 namespace sunfish {
 
-void SCRDetector::registerRecord(const Record& record) {
+void SCRDetector::registerRecord(const Record& record, ShekTable* table) {
   Position pos = record.initialPosition;
 
   auto recordLength = record.moveList.size();
 
   for (size_t i = 0; i < recordLength; i++) {
+    if (table) table->retainHistory(pos);
     size_t ri = recordLength - i - 1;
     if (ri < MaxLength) {
       list_[ri].hash = pos.getHash();
@@ -27,6 +28,7 @@ void SCRDetector::registerRecord(const Record& record) {
     auto& move = record.moveList[i];
     Piece captured;
     if (!pos.doMove(move, captured)) {
+      if (table) table->clearHistory();
       length_ = 0;
       LOG(error) << "illegal move: " << StringUtil::ordinal(i) << ": " << move.toString();
       return;
