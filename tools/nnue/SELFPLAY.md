@@ -255,6 +255,7 @@ python tools/nnue/train.py --train out/nnue/train.psv --validation out/nnue/vali
 検証用の比率・温度・局面をそろえてください。`--validation-temperature 600` で検証時の
 目標確率と予測値の温度を固定でき、最良モデルの選択と早期終了にも使われます。省略時は
 `--temperature` と同じです。両方の温度は `history.csv` に記録されます。
+[探索量と学習データ規模の比較](SCALE_EXPERIMENT.md) に実測結果を掲載しています。
 
 `compare.py` は書き出した複数の重みを
 共通のテスト局面で CPU 評価し、CSV を標準出力に出します。

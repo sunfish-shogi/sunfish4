@@ -84,7 +84,8 @@ Use `depth.py` to compare search limits on the same positions. To grow a
 training set while keeping the evaluation sets fixed, run `prepare.py` with
 `--exclude` for each reserved file. The trainer can reuse decoded rows with
 `--feature-cache DIR` and fix the validation temperature across runs with
-`--validation-temperature 600`.
+`--validation-temperature 600`. See the [search and training experiments](SCALE_EXPERIMENT.md)
+for the commands and results on one million self-play records.
 
 ## Learning from recorded moves
 
