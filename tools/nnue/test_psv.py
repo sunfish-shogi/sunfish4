@@ -15,6 +15,7 @@ import numpy as np
 import torch
 
 import compare
+import depth
 import prepare
 import stats
 import train
@@ -82,6 +83,54 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(self.data.read_bytes().startswith(first))
         subprocess.check_output([PSV, "unpack", self.data])
 
+    def test_probe(self):
+        cmd = [GEN, "--probe", self.data, "--depth", "3", "--nodes", "1"]
+        rows = list(csv.DictReader(subprocess.check_output(cmd, text=True).splitlines(), delimiter="\t"))
+        self.assertEqual([int(r["ply"]) for r in rows], [1, 2, 3, 4, 5])
+        self.assertTrue(all(r["depth"] == "1" and r["status"] == "ok" for r in rows))
+        self.assertNotEqual(subprocess.run(cmd + ["--max-plies", "5"], capture_output=True).returncode, 0)
+        for data in (b"", self.data.read_bytes()[:-1], bytes(40)):
+            self.data.write_bytes(data)
+            self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+
+    def test_depth_comparison(self):
+        records = np.fromfile(self.data, dtype=stats.RECORD)
+        records["ply"] = [1, 40, 41, 100, 101]
+        records.tofile(self.data)
+        selected = depth.sample(self.data, 1, 42)
+        np.testing.assert_equal(selected, depth.sample(self.data, 1, 42))
+        with self.assertRaises(ValueError):
+            depth.sample(self.data, 2, 42)
+        stream = io.StringIO()
+        cmd = ["depth.py", str(self.data), "--depths", "1", "2", "--nodes", "1",
+               "--per-stage", "1", "--weights", train.MODEL.filename, "--data-tool", str(GEN)]
+        with redirect_stdout(stream), redirect_stderr(io.StringIO()), patch("sys.argv", cmd):
+            depth.main()
+        rows = list(csv.DictReader(io.StringIO(stream.getvalue())))
+        self.assertEqual(len(rows), 12)
+        self.assertEqual([r["stage"] for r in rows[:4]], list(stats.STAGES))
+        self.assertEqual((rows[4]["positions"], rows[4]["reached"]), ("3", "0"))
+        self.assertEqual((rows[8]["node_limit"], rows[8]["reached"]), ("0", "3"))
+        self.assertEqual(float(rows[8]["move_agreement"]), 1.0)
+        self.assertEqual(float(rows[8]["score_mae"]), 0.0)
+
+    def test_feature_cache(self):
+        directory = self.root / "cache"
+        self.data.write_bytes(self.data.read_bytes() * 5)
+        args = (directory, PSV, self.data, train.fingerprint(self.data), train.fingerprint(PSV))
+        path = Path(train.cache_features(*args))
+        original = path.read_bytes()
+        self.assertEqual(len(original), 32 + 25 * 320)
+        with patch.object(subprocess, "run", side_effect=AssertionError):
+            self.assertEqual(train.cache_features(*args), str(path))
+        streamed = torch.cat(list(train.batches(PSV, self.data, 2, "cpu", 123)))
+        cached = torch.cat(list(train.batches(PSV, self.data, 2, "cpu", 123, 10, path)))
+        torch.testing.assert_close(cached, streamed[20:])
+        for data in (original[:-1], original[:-1] + bytes([original[-1] ^ 1])):
+            path.write_bytes(data)
+            train.cache_features(*args)
+            self.assertEqual(path.read_bytes(), original)
+
     def test_searched_opening(self):
         cmd = [GEN, "--seed", "11", "--depth", "3", "--nodes", "200", "--positions", "24",
                "--max-plies", "6", "--random-plies", "4", "--opening-candidates", "4",
@@ -129,6 +178,18 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(positions(validation), sorted([data[120:160], data[160:]]))
         with self.assertRaises(ValueError):
             prepare.prepare([games], self.root / "a", self.root / "b", 0.1, 42, [games])
+
+    def test_fixed_exclusions(self):
+        data = self.data.read_bytes()
+        first, second, out = self.root / "first", self.root / "second", self.root / "out"
+        first.write_bytes(data[:32] + bytes(8))
+        second.write_bytes(data[40:120])
+        prepare.prepare([self.data] * 2, out, None, 0.1, 42, exclude=[first, second])
+        self.assertEqual(out.stat().st_size, 80)
+        for pos in (data[120:160], data[160:]):
+            self.assertIn(pos, out.read_bytes())
+        with self.assertRaises(ValueError):
+            prepare.prepare([second], self.root / "empty", None, 0.1, 42, exclude=[self.data])
 
     def test_stage_mix(self):
         args = Namespace(mix=0.75, stage_mix=[1.0, 0.9, 0.75], temperature=600, opening_weight=1.0)
@@ -222,7 +283,7 @@ class Pipeline(unittest.TestCase):
         run, resumed = self.root / "run", self.root / "resumed"
         args = Namespace(train=str(training), validation=str(validation), data_tool=str(PSV),
                          output=str(run), seed=1, init=None, epochs=1, checkpoint_every=10,
-                         device="cpu", lr=0.001, final_lr=0.00001, mix=0.75, temperature=600, batch_size=1,
+                         device="cpu", lr=0.001, final_lr=0.00001, mix=0.75, temperature=400, validation_temperature=600, batch_size=1,
                          opening_weight=2.0, stage_mix=[1.0, 0.9, 0.75])
         save = train.save_checkpoint
 
@@ -236,7 +297,8 @@ class Pipeline(unittest.TestCase):
             args.output = str(resumed)
             with patch.object(train, "save_checkpoint", interrupt), self.assertRaises(InterruptedError):
                 train.train(args, None)
-            with patch("sys.argv", ["train.py", "--resume", str(resumed / "checkpoint.pt")]):
+            with patch("sys.argv", ["train.py", "--resume", str(resumed / "checkpoint.pt"),
+                                    "--feature-cache", str(self.root / "cache")]):
                 train.main()
         weights = resumed / train.MODEL.filename
         self.assertEqual(weights.read_bytes(), (run / train.MODEL.filename).read_bytes())
@@ -248,6 +310,8 @@ class Pipeline(unittest.TestCase):
         self.assertGreater(float(history[1]["train_loss"]), 0)
         self.assertEqual(history[1]["mix"], "1.0/0.9/0.75")
         self.assertEqual(history[1]["validation_mix"], "0.75")
+        self.assertEqual(history[1]["temperature"], "400")
+        self.assertEqual(history[1]["validation_temperature"], "600")
         stream = io.StringIO()
         with patch("sys.argv", ["compare.py", "--test", str(validation), "--data-tool", str(PSV),
                                 str(weights)]), redirect_stdout(stream):

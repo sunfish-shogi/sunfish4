@@ -89,9 +89,9 @@ python tools/nnue/prepare.py "$old/used.psv" "$old/independent.psv" \
 python tools/nnue/stats.py --by-ply 40 "$old/learn.psv"
 python tools/nnue/stats.py --by-ply 40 "$d/balanced.psv"
 
-# 検証と新旧のテストに使った局面を先に登録し、重複を除いた候補を取り出す
-python tools/nnue/prepare.py "$old/validation.psv" "$old/independent.psv" "$d/newtest.psv" \
-  --holdout "$d/balanced.psv" --train "$d/blocked.psv" --validation "$d/pool.psv"
+# 検証と新旧のテストに使った局面を除く
+python tools/nnue/prepare.py "$d/balanced.psv" --train "$d/pool.psv" \
+  --exclude "$old/validation.psv" --exclude "$old/independent.psv" --exclude "$d/newtest.psv"
 # シャッフル済みの候補から従来の学習ファイルと同じ局面数を取る
 python - "$old/train.psv" "$d/pool.psv" "$d/baltrain.psv" <<'PY'
 from pathlib import Path

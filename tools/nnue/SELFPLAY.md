@@ -72,6 +72,32 @@ out/build/teacher/sunfish_gensfen --weights eval.bin \
   進捗の `positions/s` は今回の起動後に追加した局面数を経過秒数で割った値です。
   教師や生成条件が変わった場合は別ファイルに出力してください。
 
+### 同じ局面で探索量を比較する
+
+重複を除いた PSV から 1〜40 手、41〜100 手、101 手以降を同数抽出します。
+入力ファイルを先頭に指定してください。各手数帯に指定した数の局面が必要です。
+
+```sh
+python tools/nnue/depth.py out/nnue/validation.psv \
+  --data-tool out/build/teacher/sunfish_gensfen --weights eval.bin \
+  --per-stage 128 --seed 42 --depths 3 5 7 --nodes 1500 10000 40000 0 \
+  > out/nnue/depth.csv
+```
+
+`--nodes 0` はノード数の制限なしです。最も深い設定では必ず制限なしの探索も行うので、
+初めは `--per-stage 8 --depths 3 5` などで時間を確認してください。
+`reached / positions` が指定深さに到達した割合です。途中で詰みを発見した場合も分母に含めます。
+`mean_depth` は完了した反復の深さ、ノード数と時間は中断した反復を含む探索全体の平均です。
+`mean_cpu_ms` は CPU 時間、`mean_wall_ms` は経過時間で、ファイル読み込みと探索前のテーブル初期化は含みません。
+
+最深の制限なし探索を比較基準にします。基準が指定深さに達し、全条件で詰み・終局・入玉宣言を
+除いた共通の局面数が `paired` です。この集合で最善手一致率 `move_agreement`、評価値の
+絶対差の平均 `score_mae` と 90 パーセンタイル `score_p90` を求めます。基準の正しさは未検証です。
+
+個々の探索は `sunfish_gensfen --probe FILE --weights eval.bin --depth 5 --nodes 10000` で
+TSV に出力できます。局面ごとに置換表と履歴をクリアし、1 スレッドで棋譜履歴なしの単一 PV を
+探索します。自己対局中の MultiPV や過去の探索を引き継ぐ場合とは結果が変わり得ます。
+
 ### 序盤の駒組みを学習する実験
 
 `--opening-candidates 4 --opening-margin 80` を指定すると、開始局面から `--random-plies`
@@ -153,6 +179,14 @@ SQLite データベースを作るため、入力の数倍程度のディスク�
 先後を入れ替えた対局を使ってください。大会向けには教師のバージョン、重み・開始局面の出所と
 利用条件、生成コマンドを保存し、参加する大会の規定を確認してください。
 
+検証用とテスト用のデータが既にある場合は、`--exclude` でそれらの局面を除外し、
+学習用だけを出力できます。`--validation`、`--validation-fraction`、`--holdout` は併用できません。
+
+```sh
+python tools/nnue/prepare.py out/nnue/raw.psv --train out/nnue/filtered.psv \
+  --exclude out/nnue/validation.psv --exclude out/nnue/test.psv
+```
+
 `train.py` は既定で `out/build/nnue-half-kp/sunfish_psv` を使い、特徴量を
 8 バッチずつ読み込みます。別の場所にビルドした場合は `--data-tool` で指定します。
 デバイスの自動選択は CUDA、MPS、CPU の順です。`--device cpu` などで固定できます。
@@ -165,6 +199,16 @@ SQLite データベースを作るため、入力の数倍程度のディスク�
   `--final-lr 0.00001` まで等比で減らします。既定は 10 エポック、8,192 局面/バッチです。
 - 学習前と各エポック後に、全体と手数帯ごとに検証損失、駒割りのみの損失、探索値との Pearson 相関、
   量子化前後の評価値の RMSE を表示します。評価値は Sunfish4 の単位です。
+
+### 特徴量の再利用
+
+`train.py --feature-cache out/nnue/cache` を付けると、学習・検証用の特徴量を初回だけ変換して
+保存します。1 局面あたり 320 バイト、100 万局面で約 320 MB の追加ディスク容量が必要です。
+読み込みとシャッフルは引き続き 8 バッチ単位です。指定しない場合は毎回 PSV から変換します。
+
+入力と変換ツールの SHA-256、バイト順と形式に応じてファイルを分けます。
+起動時にサイズと内容のハッシュを確認し、壊れたキャッシュは再生成します。
+学習を停止していればキャッシュは削除できます。使用中の入力やキャッシュを変更しないでください。
 
 ### 学習曲線と最良モデル
 
@@ -208,7 +252,11 @@ python tools/nnue/train.py --train out/nnue/train.psv --validation out/nnue/vali
 ### 混合比率の比較
 
 固定比率で学習するときの `--validation-mix` の既定は `--mix` と同じ値です。異なる `--mix` を比較するときは
-検証用の比率・温度・局面をそろえてください。`compare.py` は書き出した複数の重みを
+検証用の比率・温度・局面をそろえてください。`--validation-temperature 600` で検証時の
+目標確率と予測値の温度を固定でき、最良モデルの選択と早期終了にも使われます。省略時は
+`--temperature` と同じです。両方の温度は `history.csv` に記録されます。
+
+`compare.py` は書き出した複数の重みを
 共通のテスト局面で CPU 評価し、CSV を標準出力に出します。
 [比較実験の手順と結果](MIX_EXPERIMENT.md) に再現用コマンドをまとめています。
 
@@ -222,7 +270,7 @@ python tools/nnue/train.py --resume out/nnue/run/checkpoint.pt
 保存間隔は開始時に `--checkpoint-every` で指定します。浮動小数点の重み、Adam、学習設定、
 進捗と乱数状態を復元し、保存済みの位置から同じ順序で再開します。PSV の SHA-256 が
 変わっていると停止します。自分で作成した信頼できるチェックポイントを使ってください。
-再開時は `--device` のみ変更可能です。デバイスが異なる場合の数値の一致は保証されません。
+再開時は `--device` と `--feature-cache` を変更できます。デバイスが異なる場合の数値の一致は保証されません。
 
 再開時はチェックポイントから `history.csv` と最良の重みを復元します。
 旧形式のチェックポイントでは過去の履歴を復元できないため、再開時点がエポックの境界なら

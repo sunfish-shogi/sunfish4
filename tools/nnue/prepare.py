@@ -24,11 +24,17 @@ def records(paths, seed):
                     yield key, position, labels
 
 
-def prepare(paths, train, validation, fraction, seed, holdout=None):
-    if train.resolve() == validation.resolve() or train.exists() or validation.exists():
+def prepare(paths, train, validation, fraction, seed, holdout=None, exclude=None):
+    if exclude:
+        if validation or holdout or train.exists():
+            raise ValueError("--exclude requires only a new --train output")
+    elif validation is None:
+        raise ValueError("--validation is required unless using --exclude")
+    elif train.resolve() == validation.resolve() or train.exists() or validation.exists():
         raise ValueError("choose two distinct, new output files")
     train.parent.mkdir(parents=True, exist_ok=True)
-    validation.parent.mkdir(parents=True, exist_ok=True)
+    if validation:
+        validation.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=train.parent) as tmp, closing(
             sqlite3.connect(str(Path(tmp) / "positions.db"))) as db:
         # The database is disposable. Ordering by the seeded hash shuffles
@@ -38,8 +44,21 @@ def prepare(paths, train, validation, fraction, seed, holdout=None):
         db.execute("CREATE TABLE samples (hash BLOB, pos BLOB, labels BLOB, held_out INTEGER, "
                    "PRIMARY KEY(hash, pos)) WITHOUT ROWID")
         key = str(seed).encode()
+        if exclude:
+            # Reserve previous validation and test positions before importing a larger corpus.
+            db.executemany("INSERT OR IGNORE INTO samples VALUES (?, ?, ?, 1)", records(exclude, key))
+        reserved = db.total_changes
         db.executemany("INSERT OR IGNORE INTO samples VALUES (?, ?, ?, 0)", records(paths, key))
-        size = db.total_changes
+        size = db.total_changes - reserved
+        if exclude:
+            if not size:
+                raise ValueError("no distinct training positions remain")
+            with train.open("xb") as training:
+                for position, labels in db.execute(
+                        "SELECT pos, labels FROM samples WHERE held_out=0 ORDER BY hash, pos"):
+                    training.write(position + labels)
+            print(f"{size:,} training positions after excluding {reserved:,} reserved positions")
+            return
         if holdout:
             # Keep shared openings in training. A held-out game can contribute
             # only positions absent from the entire training corpus.
@@ -65,16 +84,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path, nargs="+")
     parser.add_argument("--train", type=Path, required=True)
-    parser.add_argument("--validation", type=Path, required=True)
+    parser.add_argument("--validation", type=Path)
     split = parser.add_mutually_exclusive_group()
     split.add_argument("--validation-fraction", type=float, default=0.1)
     split.add_argument("--holdout", type=Path, action="append", metavar="FILE",
                        help="use separately generated games for validation (repeatable)")
+    split.add_argument("--exclude", type=Path, action="append", metavar="FILE",
+                       help="write only training data, omitting fixed validation/test positions (repeatable)")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if not 0 < args.validation_fraction < 1:
         parser.error("--validation-fraction must be between zero and one")
     try:
-        prepare(args.inputs, args.train, args.validation, args.validation_fraction, args.seed, args.holdout)
+        prepare(args.inputs, args.train, args.validation, args.validation_fraction, args.seed, args.holdout, args.exclude)
     except (ValueError, OSError, sqlite3.Error) as error:
         parser.error(str(error))

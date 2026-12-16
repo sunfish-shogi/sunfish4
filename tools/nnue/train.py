@@ -2,11 +2,14 @@
 """Train the mirrored HalfKP evaluator on self-play PSV records."""
 
 import argparse
+from contextlib import contextmanager
 import csv
 import hashlib
 import math
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 
 import numpy as np
 import torch
@@ -20,6 +23,8 @@ from network import quantize, weight_bytes
 MODEL = MODELS["MIRRORED_HALF_KP"]
 SCORE_LIMIT = 15000 - 256
 CHUNK_BATCHES = 8
+FEATURE_BYTES = 80 * 4
+DIGEST_BYTES = hashlib.sha256().digest_size
 STAGES = ("1-40", "41-100", "101+")
 
 
@@ -55,16 +60,64 @@ class HalfKP(nn.Module):
         return weight_bytes(MODEL, weights)
 
 
-def batches(tool, path, batch_size, device, seed=None, skip=0):
+def digest_stream(stream, prefix=b""):
+    digest = hashlib.sha256(prefix)
+    while data := stream.read(1024 * 1024):
+        digest.update(data)
+    return digest.digest()
+
+
+def cache_features(directory, tool, path, source_hash, tool_hash):
+    # The converter writes native int32 rows. Invalidate on converter or input changes.
+    key = hashlib.sha256(f"v1:{sys.byteorder}:{tool_hash}:{source_hash}".encode()).hexdigest()
+    directory.mkdir(parents=True, exist_ok=True)
+    cache = directory / f"features-{key}.bin"
+    expected = DIGEST_BYTES + Path(path).stat().st_size // 40 * FEATURE_BYTES
+    if cache.exists() and cache.stat().st_size == expected:
+        with cache.open("rb") as stream:
+            if stream.read(DIGEST_BYTES) == digest_stream(stream, key.encode()):
+                return str(cache)
+    print(f"Caching features for {path}", flush=True)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        output = Path(tmp) / "features.bin"
+        with output.open("w+b") as stream:
+            stream.write(bytes(DIGEST_BYTES))
+            stream.flush()
+            if subprocess.run([tool, "features", path, "0"], stdout=stream).returncode:
+                raise ValueError(f"{path}: failed to decode PSV data")
+            if output.stat().st_size != expected:
+                raise ValueError(f"{path}: incorrect feature stream length")
+            stream.seek(DIGEST_BYTES)
+            digest = digest_stream(stream, key.encode())
+            stream.seek(0)
+            stream.write(digest)
+        output.replace(cache)
+    return str(cache)
+
+
+@contextmanager
+def feature_stream(tool, path, start, cache):
+    if cache:
+        with open(cache, "rb") as stream:
+            stream.seek(DIGEST_BYTES + start * FEATURE_BYTES)
+            yield stream
+    else:
+        with subprocess.Popen([tool, "features", path, str(start)], stdout=subprocess.PIPE) as proc:
+            yield proc.stdout
+            if proc.wait():
+                raise ValueError(f"{path}: failed to decode PSV data")
+
+
+def batches(tool, path, batch_size, device, seed=None, skip=0, cache=None):
     # Restart at the beginning of the interrupted shuffle block.
     chunk = batch_size * CHUNK_BATCHES
     start = skip // CHUNK_BATCHES * chunk
     count = Path(path).stat().st_size // 40
-    with subprocess.Popen([tool, "features", path, str(start)], stdout=subprocess.PIPE) as proc:
+    with feature_stream(tool, path, start, cache) as stream:
         for offset in range(start, count, chunk):
             size = min(chunk, count - offset)
-            block = proc.stdout.read(size * 80 * 4)
-            if len(block) != size * 80 * 4:
+            block = stream.read(size * FEATURE_BYTES)
+            if len(block) != size * FEATURE_BYTES:
                 raise ValueError(f"{path}: incomplete feature stream at row {offset}")
             rows = np.frombuffer(block, dtype=np.int32).reshape(size, 80).copy()
             if seed is not None:
@@ -72,7 +125,7 @@ def batches(tool, path, batch_size, device, seed=None, skip=0):
             for i in range(0, size, batch_size):
                 if offset + i >= skip * batch_size:
                     yield torch.from_numpy(rows[i:i + batch_size]).to(device)
-        if proc.stdout.read(1) or proc.wait():
+        if stream.read(1):
             raise ValueError(f"{path}: failed to decode PSV data")
 
 
@@ -104,7 +157,8 @@ def validate(net, args, device, verbose=True):
         raise ValueError("non-finite model weights")
     # Use one fixed validation target across runs, even when the training mix changes.
     stats = np.zeros((4, 12), dtype=np.float64)
-    for rows in batches(args.data_tool, args.validation, args.batch_size, device):
+    for rows in batches(args.data_tool, args.validation, args.batch_size, device,
+                        cache=getattr(args, "validation_features", None)):
         scores = net(rows)
         loss = losses(scores, rows, args, args.validation_mix)
         baseline = losses(rows[:, 76].float(), rows, args, args.validation_mix)
@@ -139,7 +193,9 @@ def validate(net, args, device, verbose=True):
 
 
 def record_validation(progress, net, args, device, epoch, lr=None, train_loss=None):
-    metrics = validate(net, args, device)
+    validation = argparse.Namespace(**vars(args))
+    validation.temperature = args.validation_temperature
+    metrics = validate(net, validation, device)
     loss = metrics[0]["validation_loss"]
     if not math.isfinite(loss):
         raise ValueError("non-finite validation loss")
@@ -154,14 +210,19 @@ def record_validation(progress, net, args, device, epoch, lr=None, train_loss=No
         progress["history"].append(dict(epoch=epoch, lr=lr, mix=mixes.get(row["stage"], args.mix),
                                         validation_mix=args.validation_mix,
                                         train_loss=train_loss if row["stage"] == "all" else None,
-                                        best_epoch=progress["best_epoch"], **row))
+                                        best_epoch=progress["best_epoch"], **row,
+                                        temperature=args.temperature,
+                                        validation_temperature=args.validation_temperature))
     print(f"  best epoch={progress['best_epoch']} loss={progress['best_loss']:.6f}", flush=True)
 
 
 def save_checkpoint(directory, net, optimizer, args, progress, epoch, batch):
     # Older trainers must not silently resume a staged run with a constant mix.
     version = 3 if getattr(args, "stage_mix", None) is not None else 2
-    state = dict(version=version, args=vars(args), model=net.state_dict(), progress=progress,
+    if args.validation_temperature != args.temperature:
+        version = 4  # Older trainers would switch validation targets mid-run.
+    settings = {k: v for k, v in vars(args).items() if k not in ("train_features", "validation_features")}
+    state = dict(version=version, args=settings, model=net.state_dict(), progress=progress,
                  optimizer=optimizer.state_dict(), epoch=epoch, batch=batch,
                  torch_rng=torch.get_rng_state())
     tmp = directory / "checkpoint.pt.tmp"
@@ -195,16 +256,14 @@ def stopped(progress, epoch, patience):
 
 
 def fingerprint(path):
-    digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
-        while data := stream.read(1024 * 1024):
-            digest.update(data)
-    return digest.hexdigest()
+        return digest_stream(stream).hex()
 
 
 def train(args, state):
     if getattr(args, "validation_mix", None) is None:
         args.validation_mix = args.mix
+    args.validation_temperature = getattr(args, "validation_temperature", args.temperature)
     args.patience = getattr(args, "patience", 0)
     device = args.device
     if device == "auto":
@@ -227,6 +286,13 @@ def train(args, state):
     if state and hashes != args.hashes:
         raise ValueError("PSV files have changed since the checkpoint")
     args.hashes = hashes
+    args.train_features = args.validation_features = None
+    if getattr(args, "feature_cache", None):
+        tool_hash = fingerprint(args.data_tool)
+        args.train_features, args.validation_features = (
+            cache_features(Path(args.feature_cache), args.data_tool, path, sha, tool_hash)
+            for path, sha in zip((args.train, args.validation), hashes)
+        )
     torch.manual_seed(args.seed)
     params = (load_parameters(Path(args.init), MODEL) if args.init and not state
               else initial_parameters(MODEL, np.random.default_rng(args.seed)))
@@ -241,6 +307,9 @@ def train(args, state):
         start, skip = state["epoch"], state["batch"]
         if state["version"] >= 2:
             progress = state["progress"]
+            for row in progress["history"]:
+                row.setdefault("temperature", args.temperature)
+                row.setdefault("validation_temperature", args.validation_temperature)
         else:
             # Old checkpoints have no validation history or partial training loss.
             progress["best_epoch"] = start
@@ -265,7 +334,8 @@ def train(args, state):
         for group in optimizer.param_groups:
             group["lr"] = lr
         print(f"Epoch {epoch + 1}/{args.epochs} on {device}, lr={lr:.6g}, skipping {skip} batches", flush=True)
-        data = batches(args.data_tool, args.train, args.batch_size, device, args.seed + epoch, skip)
+        data = batches(args.data_tool, args.train, args.batch_size, device, args.seed + epoch, skip,
+                       cache=args.train_features)
         running = torch.tensor(progress["train_sum"] or 0.0, device=device)
         for step, rows in enumerate(data, skip + 1):
             optimizer.zero_grad(set_to_none=True)
@@ -299,6 +369,7 @@ def main():
     parser.add_argument("--validation")
     parser.add_argument("--data-tool")
     parser.add_argument("--output")
+    parser.add_argument("--feature-cache", metavar="DIR", help="reuse decoded rows (320 bytes per position)")
     parser.add_argument("--init", help="start a new run with existing engine weights")
     parser.add_argument("--resume", help="continue a saved run from checkpoint.pt")
     parser.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"])
@@ -309,6 +380,8 @@ def main():
     parser.add_argument("--lr", type=float)
     parser.add_argument("--final-lr", type=float)
     parser.add_argument("--temperature", type=float)
+    parser.add_argument("--validation-temperature", type=float,
+                        help="fixed validation temperature (default: training temperature)")
     parser.add_argument("--opening-weight", type=float, help="loss multiplier for positions through ply 40")
     parser.add_argument("--patience", type=int, help="stop after N unimproved epochs (0 disables)")
     parser.add_argument("--validation-mix", type=float,
@@ -318,14 +391,16 @@ def main():
     target.add_argument("--stage-mix", type=float, nargs=3, metavar=("OPENING", "MIDDLE", "END"),
                         help="training teacher fractions for plies 1-40, 41-100 and 101+")
     options = vars(parser.parse_args())
+    if "feature_cache" in options:
+        options["feature_cache"] = str(Path(options["feature_cache"]).resolve())
     state = None
     if "resume" in options:
-        if options.keys() - {"resume", "device"}:
-            parser.error("--resume only accepts --device as an override")
+        if options.keys() - {"resume", "device", "feature_cache"}:
+            parser.error("--resume only accepts --device and --feature-cache as overrides")
         checkpoint = Path(options.pop("resume")).resolve()
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         options["output"] = str(checkpoint.parent)
-        if state["version"] not in (1, 2, 3):
+        if state["version"] not in (1, 2, 3, 4):
             parser.error("unsupported checkpoint version")
         args = argparse.Namespace(**{"opening_weight": 1.0, **state["args"], **options})
     else:
@@ -346,7 +421,8 @@ def main():
         if any(not 0 <= value <= 1 for value in getattr(args, "stage_mix", ())):
             parser.error("--stage-mix requires three fractions in [0, 1]")
         if not 0 <= args.mix <= 1 or not all(math.isfinite(x) and x > 0 for x in
-                                             (args.lr, args.final_lr, args.temperature)):
+                                             (args.lr, args.final_lr, args.temperature,
+                                              getattr(args, "validation_temperature", args.temperature))):
             parser.error("mix must be in [0, 1], learning rates and temperature must be positive")
     try:
         train(args, state)

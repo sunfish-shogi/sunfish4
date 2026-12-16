@@ -10,6 +10,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -34,7 +35,7 @@ struct Options {
   unsigned openingCandidates = 0;
   int openingMargin = 80;
   int seed = -1;
-  std::string output, starts;
+  std::string output, starts, probe;
   std::string weights = Evaluator::weightsFileName();
   bool resume = false;
   bool quiet = false;
@@ -42,14 +43,21 @@ struct Options {
 };
 
 bool parse(int argc, char** argv, Options& opt) {
+  bool generationOnly = false;
   for (int i = 1; i < argc; ++i) {
     const std::string key = argv[i];
+    if (key != "--probe" && key != "--depth" && key != "--nodes" &&
+        key != "--weights" && key != "--seed") generationOnly = true;
     if (key == "--resume") opt.resume = true;
     else if (key == "--quiet") opt.quiet = true;
     else if (key == "--balance-openings") opt.balanceOpenings = true;
     else if (++i == argc) return false;
     else if (key == "--output") opt.output = argv[i];
     else if (key == "--starts") opt.starts = argv[i];
+    else if (key == "--probe") {
+      if (!*argv[i] || !opt.probe.empty()) return false;
+      opt.probe = argv[i];
+    }
     else if (key == "--weights") opt.weights = argv[i];
     else {
       char* end;
@@ -67,7 +75,9 @@ bool parse(int argc, char** argv, Options& opt) {
       else return false;
     }
   }
-  return opt.positions && !opt.output.empty() && opt.depth > 0 && opt.depth < PV::MaxSize &&
+  if (!opt.depth || opt.depth >= PV::MaxSize) return false;
+  if (!opt.probe.empty()) return !generationOnly;
+  return opt.positions && !opt.output.empty() &&
          (!opt.balanceOpenings || opt.openingCandidates >= 2) &&
          opt.openingCandidates <= 32 && (!opt.openingCandidates || opt.randomPlies) &&
          opt.threads > 0 && opt.threads <= 256 && opt.maxPlies <= 4096 && opt.randomPlies < opt.maxPlies;
@@ -315,6 +325,85 @@ bool play(const Options& opt, const Start& start, Searcher& searcher,
   return true;
 }
 
+std::shared_ptr<Evaluator> loadTeacher(const Options& opt) {
+  auto evaluator = std::make_shared<Evaluator>(Evaluator::InitType::Zero);
+#if SUNFISH_USE_NNUE
+  std::ifstream weights(opt.weights, std::ios::binary);
+  const bool loaded = evaluator->loadNnue(weights);
+#else
+  const bool loaded = load(opt.weights.c_str(), *evaluator);
+#endif
+  if (!loaded) {
+    std::cerr << "Cannot load teacher weights: " << opt.weights << '\n';
+    return nullptr;
+  }
+  return evaluator;
+}
+
+void configure(Searcher& searcher, const Options& opt) {
+  auto config = searcher.getConfig();
+  config.maximumTimeMs = config.optimumTimeMs = SearchConfig::InfinityTime;
+  config.maximumNodes = opt.nodes;
+  searcher.setConfig(config);
+  searcher.ttResizeMB(8);
+}
+
+// Compare settings on identical roots without game history or TT carry-over.
+// Report total search work, including any abandoned final iteration.
+bool probe(const Options& opt) {
+  auto evaluator = loadTeacher(opt);
+  if (!evaluator) return false;
+  Searcher searcher(evaluator);
+  configure(searcher, opt);
+  std::ifstream input(opt.probe, std::ios::binary);
+  std::cout << "index\tply\tdepth\tnodes\tcpu_ms\twall_ms\tscore\tmove\tstatus\n";
+  const unsigned seed = opt.seed < 0 ? 42 : opt.seed;
+  unsigned index = 0;
+  Psv row;
+  while (input.read(reinterpret_cast<char*>(row.bytes.data()), row.bytes.size())) {
+    if (interrupted) return false;
+    Position pos;
+    if (!row.unpack(pos)) {
+      std::cerr << "Invalid PSV record " << index + 1 << '\n';
+      return false;
+    }
+    pos.doNullMove();
+    const bool invalid = pos.inCheck();
+    pos.undoNullMove();
+    if (invalid) {
+      std::cerr << "Opponent in check at PSV record " << index + 1 << '\n';
+      return false;
+    }
+    searcher.clean();
+    searcher.setRootMoveSeed(seed + index);
+    std::cout << index++ << '\t' << row.ply() << '\t';
+    if (canDeclare(pos)) {
+      std::cout << "0\t0\t0\t0\t0\tnone\tdeclare\n";
+      continue;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const auto cpu = std::clock();
+    searcher.idsearch(pos, opt.depth * Searcher::Depth1Ply);
+    const auto ticks = std::clock() - cpu;
+    const std::chrono::duration<double, std::milli> wall = std::chrono::steady_clock::now() - start;
+    const auto& result = searcher.getResult();
+    const auto& info = searcher.getInfo();
+    const bool terminal = result.move.isNone();
+    const char* status = terminal ? "terminal" :
+                         std::abs(result.score.raw()) >= Score::Mate ? "mate" : "ok";
+    std::cout << result.depth / Searcher::Depth1Ply << '\t' << info.nodes + info.quiesNodes
+              << '\t' << 1000.0 * ticks / CLOCKS_PER_SEC << '\t' << wall.count()
+              << '\t' << result.score.raw() << '\t' << (terminal ? "none" : result.move.toStringSFEN())
+              << '\t' << status << '\n';
+  }
+  if (!index || !input.eof() || input.gcount()) {
+    std::cerr << "Empty, truncated or unreadable PSV file: " << opt.probe << '\n';
+    return false;
+  }
+  std::cout.flush();
+  return !!std::cout;
+}
+
 bool generate(const Options& opt, FILE* file, unsigned written, const std::vector<Start>& starts) {
   std::mutex output;
   OpeningVisits visits(opt.balanceOpenings);
@@ -324,24 +413,13 @@ bool generate(const Options& opt, FILE* file, unsigned written, const std::vecto
   const auto start = std::chrono::steady_clock::now();
   auto worker = [&](unsigned index) {
     // Each game worker owns its mutable evaluation cache and search state.
-    auto evaluator = std::make_shared<Evaluator>(Evaluator::InitType::Zero);
-#if SUNFISH_USE_NNUE
-    std::ifstream weights(opt.weights, std::ios::binary);
-    const bool loaded = evaluator->loadNnue(weights);
-#else
-    const bool loaded = load(opt.weights.c_str(), *evaluator);
-#endif
-    if (!loaded) {
-      std::cerr << "Cannot load teacher weights: " << opt.weights << '\n';
+    auto evaluator = loadTeacher(opt);
+    if (!evaluator) {
       failed = finished = true;
       return;
     }
     Searcher searcher(evaluator);
-    auto config = searcher.getConfig();
-    config.maximumTimeMs = config.optimumTimeMs = SearchConfig::InfinityTime;
-    config.maximumNodes = opt.nodes;
-    searcher.setConfig(config);
-    searcher.ttResizeMB(8);
+    configure(searcher, opt);
     const unsigned seed = opt.seed < 0 ? std::random_device{}() : static_cast<unsigned>(opt.seed);
     std::seed_seq seeds{seed, index, initial};
     std::mt19937 rng(seeds);
@@ -389,13 +467,15 @@ bool generate(const Options& opt, FILE* file, unsigned written, const std::vecto
 int main(int argc, char** argv) {
   Options opt;
   if (!parse(argc, argv, opt)) {
-    std::cerr << "Usage: sunfish_gensfen --positions N --output FILE [--weights FILE] [--starts SFEN_FILE]\n"
+    std::cerr << "Usage: sunfish_gensfen --probe FILE [--weights FILE] [--seed 42] [--depth 10] [--nodes 10000]\n"
+                 "       sunfish_gensfen --positions N --output FILE [--weights FILE] [--starts SFEN_FILE]\n"
                  "  [--depth 10] [--nodes 10000] [--threads 1] [--random-plies 12] [--max-plies 320]\n"
                  "  [--opening-candidates 0] [--opening-margin 80] [--balance-openings] [--seed N] [--quiet] [--resume]\n";
     return 1;
   }
   CoreUtil::initialize();
   SearchUtil::initialize();
+  if (!opt.probe.empty()) return probe(opt) ? 0 : 1;
   std::vector<Start> starts;
   if (opt.starts.empty()) {
     starts.push_back({Position(Position::Handicap::Even), 1});
