@@ -18,6 +18,7 @@ import torch
 import benchmark
 import compare
 import depth
+import feature_stats
 import prepare
 import relabel
 import stats
@@ -300,6 +301,40 @@ class Pipeline(unittest.TestCase):
             self.assertIn(pos, out.read_bytes())
         with self.assertRaises(ValueError):
             prepare.prepare([second], self.root / "empty", None, 0.1, 42, exclude=[self.data])
+
+    def test_feature_stats(self):
+        training = self.root / "training"
+        training.write_bytes(self.data.read_bytes()[:40])
+        all_rows, opening = feature_stats.analyze(PSV, training, self.data, 2)
+        self.assertEqual(all_rows["training_positions"], 1)
+        self.assertEqual(all_rows["test_activations"], 5 * 76)
+        self.assertEqual(all_rows["positions_with_unseen"], 4)
+        self.assertEqual(all_rows["stage"], "all")
+        self.assertEqual(opening["stage"], "1-40")
+        self.assertEqual(all_rows["unseen_activations"], opening["unseen_activations"])
+        same, _ = feature_stats.analyze(PSV, self.data, self.data, 1)
+        self.assertEqual(same["below_threshold_activations"], 0)
+        self.assertEqual(same["rows_at_threshold"], same["active_rows"])
+        training.write_bytes(b"x")
+        with self.assertRaises(ValueError):
+            list(feature_stats.analyze(PSV, training, self.data, 2))
+
+    def test_raw_limit(self):
+        data = self.data.read_bytes()
+        first, second = self.root / "first", self.root / "second"
+        first.write_bytes(data[:80])
+        second.write_bytes(data[40:120] + b"x")
+        reserved, output = self.root / "reserved", self.root / "train"
+        reserved.write_bytes(data[:40] + data[120:])
+        # The duplicate counts towards the limit, the exclusion files do not.
+        prepare.prepare([first, second], output, None, 0.1, 42, exclude=[reserved], limit=3)
+        self.assertEqual(output.read_bytes(), data[40:80])
+        self.assertEqual(len(list(prepare.records([first, second], b"42", 4))), 4)
+        for limit in (0, -1, 3):
+            with self.assertRaises(ValueError):
+                list(prepare.records([first], b"42", limit))
+        with self.assertRaises(ValueError):
+            list(prepare.records([first, second], b"42", 5))
 
     def test_stage_mix(self):
         args = Namespace(mix=0.75, stage_mix=[1.0, 0.9, 0.75], temperature=600, opening_weight=1.0)

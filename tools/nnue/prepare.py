@@ -9,10 +9,17 @@ import sqlite3
 import tempfile
 
 
-def records(paths, seed):
+def records(paths, seed, limit=None):
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be positive")
+    remaining = limit
     for path in paths:
         with path.open("rb") as stream:
-            while block := stream.read(40 * 16384):
+            while True:
+                n = 16384 if remaining is None else min(16384, remaining)
+                block = stream.read(40 * n)
+                if not block:
+                    break
                 if len(block) % 40:
                     raise ValueError(f"{path}: truncated PSV record")
                 for offset in range(0, len(block), 40):
@@ -22,9 +29,17 @@ def records(paths, seed):
                         raise ValueError(f"{path}: invalid result")
                     key = hashlib.blake2b(position, key=seed, digest_size=8).digest()
                     yield key, position, labels
+                if remaining is not None:
+                    remaining -= len(block) // 40
+                    if not remaining:
+                        return
+    if remaining:
+        raise ValueError(f"requested {limit:,} raw positions, found only {limit - remaining:,}")
 
 
-def prepare(paths, train, validation, fraction, seed, holdout=None, exclude=None):
+def prepare(paths, train, validation, fraction, seed, holdout=None, exclude=None, limit=None, cache_mib=64):
+    if cache_mib < 1:
+        raise ValueError("cache size must be positive")
     if exclude:
         if validation or holdout or train.exists():
             raise ValueError("--exclude requires only a new --train output")
@@ -40,7 +55,7 @@ def prepare(paths, train, validation, fraction, seed, holdout=None, exclude=None
         # The database is disposable. Ordering by the seeded hash shuffles
         # without sorting in RAM. Compare all 32 bytes even on hash collisions.
         db.execute("PRAGMA journal_mode=OFF")
-        db.execute("PRAGMA cache_size=-65536")
+        db.execute(f"PRAGMA cache_size=-{int(cache_mib) * 1024}")
         db.execute("CREATE TABLE samples (hash BLOB, pos BLOB, labels BLOB, held_out INTEGER, "
                    "PRIMARY KEY(hash, pos)) WITHOUT ROWID")
         key = str(seed).encode()
@@ -48,7 +63,7 @@ def prepare(paths, train, validation, fraction, seed, holdout=None, exclude=None
             # Reserve previous validation and test positions before importing a larger corpus.
             db.executemany("INSERT OR IGNORE INTO samples VALUES (?, ?, ?, 1)", records(exclude, key))
         reserved = db.total_changes
-        db.executemany("INSERT OR IGNORE INTO samples VALUES (?, ?, ?, 0)", records(paths, key))
+        db.executemany("INSERT OR IGNORE INTO samples VALUES (?, ?, ?, 0)", records(paths, key, limit))
         size = db.total_changes - reserved
         if exclude:
             if not size:
@@ -91,11 +106,14 @@ if __name__ == "__main__":
                        help="use separately generated games for validation (repeatable)")
     split.add_argument("--exclude", type=Path, action="append", metavar="FILE",
                        help="write only training data, omitting fixed validation/test positions (repeatable)")
+    parser.add_argument("--limit", type=int, help="use exactly the first N input records before deduplication")
+    parser.add_argument("--cache-mib", type=int, default=64, help="SQLite page cache target in MiB")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if not 0 < args.validation_fraction < 1:
         parser.error("--validation-fraction must be between zero and one")
     try:
-        prepare(args.inputs, args.train, args.validation, args.validation_fraction, args.seed, args.holdout, args.exclude)
+        prepare(args.inputs, args.train, args.validation, args.validation_fraction, args.seed,
+                args.holdout, args.exclude, args.limit, args.cache_mib)
     except (ValueError, OSError, sqlite3.Error) as error:
         parser.error(str(error))

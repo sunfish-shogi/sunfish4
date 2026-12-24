@@ -231,6 +231,34 @@ python tools/nnue/prepare.py out/nnue/raw.psv --train out/nnue/filtered.psv \
 - 学習前と各エポック後に、全体と手数帯ごとに検証損失、駒割りのみの損失、探索値との Pearson 相関、
   量子化前後の評価値の RMSE を表示します。評価値は Sunfish4 の単位です。
 
+### 学習規模を変えて比較する
+
+`prepare.py --limit N` は入力ファイルを指定順に連結した先頭 N レコードを使います。
+重複除去と除外処理の前の件数です。重複も 1 件として数え、検証用の `--holdout` や
+除外用の `--exclude` は件数に含めません。N 件に届かないときは出力せずに終了します。
+入力が追記中でも既に書き込まれた範囲を指定できます。N 件以降は検査しません。
+
+```sh
+python tools/nnue/prepare.py out/nnue/first.psv out/nnue/more.psv \
+  --limit 3000000 --train out/nnue/train-3m.psv --cache-mib 512 \
+  --exclude out/nnue/validation.psv --exclude out/nnue/test.psv
+python tools/nnue/feature_stats.py --train out/nnue/train-3m.psv --test out/nnue/test.psv \
+  --threshold 100 > out/nnue/coverage-3m.csv
+```
+
+`--cache-mib` で重複除去用 SQLite のページキャッシュの目安を指定します（既定 64 MiB）。
+大きい値は十分な RAM がある場合に限って使用してください。
+
+`feature_stats.py` は NumPy と `sunfish_psv` を使い、8,192 局面ずつ処理します。
+学習データの両視点の特徴量を延べ回数で数えます。1 局面は 38 × 2 = 76 回で、
+同一局面でも両視点が同じ入力行を使う場合は 2 回と数えます。
+`active_rows` は学習で 1 回以上使われた入力行数、`rows_at_threshold` は指定回数以上の行数です。
+69,030 行には配置できない駒と升の組み合わせも含まれます。
+
+テスト局面を手数帯別に分け、学習で出現しなかった特徴量を 1 つでも含む局面数を
+`positions_with_unseen` に、指定回数未満（未出現を含む）の特徴量を含む局面数を
+`positions_below_threshold` に記録します。閾値は診断用で、学習や推論は変化しません。
+
 ### 特徴量の再利用
 
 `train.py --feature-cache out/nnue/cache` を付けると、学習・検証用の特徴量を初回だけ変換して
