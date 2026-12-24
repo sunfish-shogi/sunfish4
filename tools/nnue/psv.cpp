@@ -70,13 +70,6 @@ struct Reader {
   }
 };
 
-unsigned encodeMove(Move move) {
-  if (move.isNone()) return 0;
-  const auto to = move.to().hsym().raw();
-  if (move.isDrop()) return to | (Codes[move.droppingPieceType().raw()].drop << 7) | 0x4000;
-  return to | (move.from().hsym().raw() << 7) | (move.isPromotion() ? 0x8000 : 0);
-}
-
 bool fullSet(const Position& position) {
   unsigned count[8] = {};
   for (auto pc : position.getBoard()) {
@@ -92,6 +85,13 @@ bool fullSet(const Position& position) {
 }
 
 } // namespace
+
+unsigned Psv::encodeMove(Move move) {
+  if (move.isNone()) return 0;
+  const auto to = move.to().hsym().raw();
+  if (move.isDrop()) return to | (Codes[move.droppingPieceType().raw()].drop << 7) | 0x4000;
+  return to | (move.from().hsym().raw() << 7) | (move.isPromotion() ? 0x8000 : 0);
+}
 
 bool Psv::pack(const Position& pos, int score, Move move, unsigned ply) {
   if (!fullSet(pos) || score < -32768 || score > 32767 || ply > 65535) return false;

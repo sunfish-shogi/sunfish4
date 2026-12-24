@@ -19,6 +19,7 @@ import benchmark
 import compare
 import depth
 import prepare
+import relabel
 import stats
 import train
 
@@ -153,6 +154,58 @@ class Pipeline(unittest.TestCase):
         self.assertEqual((rows[8]["node_limit"], rows[8]["reached"]), ("0", "3"))
         self.assertEqual(float(rows[8]["move_agreement"]), 1.0)
         self.assertEqual(float(rows[8]["score_mae"]), 0.0)
+
+    def test_relabel(self):
+        original = self.data.read_bytes()
+        args = Namespace(input=self.data, output=self.root / "new.psv", min_ply=2, max_ply=4,
+                         data_tool=GEN, weights=train.MODEL.filename, nodes=1000, depth=2,
+                         seed=42, workers=2)
+        with redirect_stdout(io.StringIO()):
+            counts = relabel.relabel(args)
+        self.assertEqual(counts["updated"], 3)
+        output = args.output.read_bytes()
+        self.assertEqual(self.data.read_bytes(), original)
+        self.assertEqual(output[:40], original[:40])
+        self.assertEqual(output[160:], original[160:])
+        self.assertNotEqual(output, original)
+        subset = self.root / "subset"
+        subset.write_bytes(original[40:160])
+        result = subprocess.check_output([GEN, "--probe", subset, "--nodes", "1000",
+                                          "--depth", "2", "--seed", "42"], text=True)
+        expected = list(csv.DictReader(result.splitlines(), delimiter="\t"))
+        lines = subprocess.check_output([PSV, "unpack", args.output], text=True).splitlines()
+        for i, row in enumerate(expected, 1):
+            self.assertEqual(lines[i].split("\t"), [POSITIONS[i][0], row["score"], row["move"], "-1"])
+        with self.assertRaises(ValueError):
+            relabel.relabel(args)
+        with patch.object(relabel, "BLOCK", 2), redirect_stdout(io.StringIO()):
+            args.output = self.root / "parallel"
+            relabel.relabel(args)
+            parallel = args.output.read_bytes()
+            args.workers = 1
+            args.output = self.root / "serial"
+            relabel.relabel(args)
+            self.assertEqual(parallel, args.output.read_bytes())
+
+    def test_relabel_errors(self):
+        args = Namespace(input=self.data, output=self.root / "out", min_ply=1, max_ply=40,
+                         data_tool=GEN, weights=train.MODEL.filename, nodes=1, depth=1,
+                         seed=42, workers=1)
+        with patch.object(subprocess, "check_output", return_value="index\tply\tmove16\n"):
+            with self.assertRaises(ValueError):
+                relabel.relabel(args)
+        self.assertFalse(args.output.exists())
+        row = self.data.read_bytes()[:40]
+        self.data.write_bytes(row)
+        status = "index\tply\tstatus\tdepth\tmove16\n0\t1\tmate\t1\t0\n"
+        with patch.object(subprocess, "check_output", return_value=status):
+            output, counts = relabel.relabel_block(args, self.root, 0, row)
+        self.assertEqual(output, row)
+        self.assertEqual(counts["skipped"], 1)
+        self.data.write_bytes(row[:-1])
+        with self.assertRaises(ValueError):
+            relabel.relabel(args)
+        self.assertFalse(args.output.exists())
 
     def test_benchmark(self):
         records = np.fromfile(self.data, dtype=stats.RECORD)

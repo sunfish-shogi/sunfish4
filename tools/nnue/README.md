@@ -87,6 +87,10 @@ training set while keeping the evaluation sets fixed, run `prepare.py` with
 `--validation-temperature 600`. See the [search and training experiments](SCALE_EXPERIMENT.md)
 for the commands and results on one million self-play records.
 
+Use `relabel.py` to re-search a range of plies in an existing PSV dataset.
+It writes new search scores and best moves while retaining game outcomes.
+See the [relabeling instructions](SELFPLAY.md#既存の-psv-の一部を再探索する).
+
 ## Learning from recorded moves
 
 The NNUE and legacy batch learners share the search that compares the recorded

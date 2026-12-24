@@ -401,7 +401,7 @@ bool probe(const Options& opt) {
   Searcher searcher(evaluator);
   configure(searcher, opt);
   std::ifstream input(opt.probe, std::ios::binary);
-  std::cout << "index\tply\tdepth\tnodes\tcpu_ms\twall_ms\tscore\tmove\tstatus\tstatic_black\tchecked\n";
+  std::cout << "index\tply\tdepth\tnodes\tcpu_ms\twall_ms\tscore\tmove\tstatus\tstatic_black\tchecked\tmove16\n";
   const unsigned seed = opt.seed < 0 ? 42 : opt.seed;
   unsigned index = 0;
   Psv row;
@@ -429,7 +429,7 @@ bool probe(const Options& opt) {
     searcher.setRootMoveSeed(seed + index);
     std::cout << index++ << '\t' << row.ply() << '\t';
     if (canDeclare(pos)) {
-      std::cout << "0\t0\t0\t0\t0\tnone\tdeclare\t" << score.raw() << '\t' << checked << '\n';
+      std::cout << "0\t0\t0\t0\t0\tnone\tdeclare\t" << score.raw() << '\t' << checked << "\t0\n";
       continue;
     }
     const auto start = std::chrono::steady_clock::now();
@@ -445,7 +445,8 @@ bool probe(const Options& opt) {
     std::cout << result.depth / Searcher::Depth1Ply << '\t' << info.nodes + info.quiesNodes
               << '\t' << 1000.0 * ticks / CLOCKS_PER_SEC << '\t' << wall.count()
               << '\t' << result.score.raw() << '\t' << (terminal ? "none" : result.move.toStringSFEN())
-              << '\t' << status << '\t' << score.raw() << '\t' << checked << '\n';
+              << '\t' << status << '\t' << score.raw() << '\t' << checked
+              << '\t' << Psv::encodeMove(result.move) << '\n';
   }
   if (!index || !input.eof() || input.gcount()) {
     std::cerr << "Empty, truncated or unreadable PSV file: " << opt.probe << '\n';

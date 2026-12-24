@@ -10,6 +10,7 @@ namespace sunfish {
 struct Psv {
   std::array<uint8_t, 40> bytes{};
 
+  static unsigned encodeMove(Move move);
   bool pack(const Position& position, int score, Move move, unsigned ply);
   bool unpack(Position& position) const;
   int score() const;
