@@ -233,6 +233,8 @@ python tools/nnue/prepare.py out/nnue/raw.psv --train out/nnue/filtered.psv \
 
 ### 学習規模を変えて比較する
 
+[100 万・300 万・1,000 万局面での比較](VOLUME_EXPERIMENT.md) に学習済みの重みと対局結果を掲載しています。
+
 `prepare.py --limit N` は入力ファイルを指定順に連結した先頭 N レコードを使います。
 重複除去と除外処理の前の件数です。重複も 1 件として数え、検証用の `--holdout` や
 除外用の `--exclude` は件数に含めません。N 件に届かないときは出力せずに終了します。

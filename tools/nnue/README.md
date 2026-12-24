@@ -91,6 +91,10 @@ Use `relabel.py` to re-search a range of plies in an existing PSV dataset.
 It writes new search scores and best moves while retaining game outcomes.
 See the [relabeling instructions](SELFPLAY.md#既存の-psv-の一部を再探索する).
 
+The [training volume experiment](VOLUME_EXPERIMENT.md) includes weights from
+three dataset sizes and paired matches. Use `prepare.py --limit` to take a
+fixed number of raw records and `feature_stats.py` to measure coverage.
+
 ## Learning from recorded moves
 
 The NNUE and legacy batch learners share the search that compares the recorded
