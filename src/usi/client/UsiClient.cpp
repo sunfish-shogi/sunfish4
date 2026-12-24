@@ -11,6 +11,7 @@
 #include "core/record/SfenParser.hpp"
 #include "search/eval/Material.hpp"
 #include "logger/Logger.hpp"
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -48,6 +49,7 @@ UsiClient::UsiClient() : breakReceiver_(false), isBookLoaded(false) {
   options_.marginMs = 500;
   options_.numberOfThreads = 1;
   options_.maxDepth = 64;
+  options_.maxNodes = 0;
   options_.multiPV = 1;
 }
 
@@ -272,7 +274,11 @@ void UsiClient::search() {
     bool isBlack = pos.getTurn() == Turn::Black;
     TimeType remainingTimeMs = isBlack ?  blackTimeMs_ : whiteTimeMs_;
     TimeType incrementMs = isBlack ?  blackIncMs_ : whiteIncMs_;
-    config.maximumTimeMs = remainingTimeMs + byoyomiMs_ - options_.marginMs;
+    // A short byoyomi can be smaller than the configured communication margin.
+    // Keep at least half the available time and avoid unsigned subtraction wrap.
+    const auto available = remainingTimeMs + byoyomiMs_;
+    const TimeType margin = std::max(0, options_.marginMs.load());
+    config.maximumTimeMs = available - std::min(margin, available / 2);
     config.optimumTimeMs = std::max(remainingTimeMs / 50,
                            std::min(remainingTimeMs, byoyomiMs_ + incrementMs))
                          + byoyomiMs_;
@@ -288,6 +294,8 @@ void UsiClient::search() {
 
   config.numberOfThreads = options_.numberOfThreads;
   config.multiPV = options_.multiPV;
+  config.maximumNodes = isInfinite_ ? 0 : options_.maxNodes.load();
+  if (config.maximumNodes) config.numberOfThreads = 1;
 
   searcher_->setConfig(config);
 
@@ -364,6 +372,7 @@ void UsiClient::ponder() {
   auto pos = generatePosition(record_, -1);
   auto config = searcher_->getConfig();
 
+  config.maximumNodes = 0;
   config.maximumTimeMs = SearchConfig::InfinityTime;
   config.optimumTimeMs = SearchConfig::InfinityTime;
   config.numberOfThreads = options_.numberOfThreads;
@@ -556,6 +565,7 @@ void UsiClient::acceptUsi() {
   send("option", "name", "Snappy", "type", "check", "default", "true");
   send("option", "name", "MarginMs", "type", "spin", "default", "500", "min", "0", "max", "2000");
   send("option", "name", "Threads", "type", "spin", "default", "1", "min", "1", "max", "32");
+  send("option", "name", "MaxNodes", "type", "spin", "default", "0", "min", "0", "max", "2147483647");
   send("option", "name", "MaxDepth", "type", "spin", "default", "64", "min", "1", "max", "64");
   send("option", "name", "MultiPV", "type", "spin", "default", "1", "min", "1", "max", "10");
 
@@ -578,6 +588,8 @@ void UsiClient::setOption(const CommandArguments& args) {
     options_.marginMs = StringUtil::toInt(value, options_.marginMs);
   } else if (name == "Threads") {
     options_.numberOfThreads = StringUtil::toInt(value, options_.numberOfThreads);
+  } else if (name == "MaxNodes") {
+    options_.maxNodes = std::max(0, StringUtil::toInt(value, 0));
   } else if (name == "MaxDepth") {
     options_.maxDepth = StringUtil::toInt(value, options_.maxDepth);
   } else if (name == "MultiPV") {

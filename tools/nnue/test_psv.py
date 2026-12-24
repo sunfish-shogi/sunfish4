@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Timer
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 import torch
 
+import benchmark
 import compare
 import depth
 import prepare
@@ -93,6 +95,44 @@ class Pipeline(unittest.TestCase):
             self.data.write_bytes(data)
             self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
 
+    @unittest.skipUnless((BUILD / "sunfish_usi").exists(), "build sunfish_usi for USI tests")
+    def test_short_time_and_node_limit(self):
+        for limit, ms in ((0, 500), (1, 60000)):
+            with subprocess.Popen([BUILD / "sunfish_usi"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True) as engine:
+                timer = Timer(10, engine.kill)
+                timer.start()
+                try:
+                    def until(command, prefix):
+                        print(command, file=engine.stdin, flush=True)
+                        for line in engine.stdout:
+                            if line.startswith(prefix):
+                                return line.split()
+                        self.fail(f"missing {prefix}")
+
+                    until("usi", "usiok")
+                    until(f"setoption name UseBook value false\nsetoption name MaxNodes value {limit}\nisready",
+                          "readyok")
+                    reply = until(f"usinewgame\nposition startpos\ngo btime 0 wtime 0 byoyomi {ms}", "bestmove")
+                    self.assertNotEqual(reply[1], "resign")
+                finally:
+                    timer.cancel()
+                    if engine.poll() is None:
+                        engine.kill()
+
+    def test_probe_updates(self):
+        cmd = [GEN, "--probe", self.data, "--depth", "1", "--nodes", "0",
+               "--probe-ms", "500", "--check-updates"]
+        rows = list(csv.DictReader(subprocess.check_output(cmd, text=True).splitlines(), delimiter="\t"))
+        self.assertEqual(len(rows), len(POSITIONS))
+        self.assertEqual(int(rows[0]["checked"]), 30)
+        self.assertTrue(all(int(row["checked"]) > 0 for row in rows))
+        scores = subprocess.check_output([PSV, "evaluate", self.data, train.MODEL.filename], text=True)
+        self.assertEqual([row["static_black"] for row in rows], scores.splitlines())
+        for option in (["--probe-ms", "5"], ["--check-updates"]):
+            generate = [GEN, "--positions", "1", "--output", self.root / "bad.psv"]
+            self.assertNotEqual(subprocess.run(generate + option, capture_output=True).returncode, 0)
+
     def test_depth_comparison(self):
         records = np.fromfile(self.data, dtype=stats.RECORD)
         records["ply"] = [1, 40, 41, 100, 101]
@@ -113,6 +153,23 @@ class Pipeline(unittest.TestCase):
         self.assertEqual((rows[8]["node_limit"], rows[8]["reached"]), ("0", "3"))
         self.assertEqual(float(rows[8]["move_agreement"]), 1.0)
         self.assertEqual(float(rows[8]["score_mae"]), 0.0)
+
+    def test_benchmark(self):
+        records = np.fromfile(self.data, dtype=stats.RECORD)
+        records["ply"] = [1, 40, 41, 100, 101]
+        records.tofile(self.data)
+        cmd = ["benchmark.py", str(self.data), "--legacy", str(GEN), "--nnue", str(GEN),
+               "--legacy-weights", train.MODEL.filename, "--nnue-weights", train.MODEL.filename,
+               "--per-stage", "1", "--nodes", "1000"]
+        stream = io.StringIO()
+        with patch("sys.argv", cmd), redirect_stdout(stream):
+            benchmark.main()
+        rows = list(csv.DictReader(io.StringIO(stream.getvalue())))
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(rows[0]["positions"], "3")
+        self.assertEqual(rows[0]["static_sd"], rows[1]["static_sd"])
+        self.assertEqual(float(rows[0]["move_agreement"]), 1)
+        self.assertGreater(int(rows[0]["checked"]), 0)
 
     def test_feature_cache(self):
         directory = self.root / "cache"

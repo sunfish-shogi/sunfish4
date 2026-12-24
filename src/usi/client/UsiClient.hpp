@@ -39,6 +39,7 @@ private:
     std::atomic_int marginMs;
     std::atomic_int numberOfThreads;
     std::atomic_int maxDepth;
+    std::atomic_int maxNodes;
     std::atomic_int multiPV;
   };
 

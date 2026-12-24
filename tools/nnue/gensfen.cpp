@@ -29,6 +29,8 @@ struct Options {
   unsigned positions = 0;
   unsigned depth = 10;
   unsigned nodes = 10000;
+  unsigned probeMs = 0;
+  bool checkUpdates = false;
   unsigned threads = 1;
   unsigned randomPlies = 12;
   unsigned maxPlies = 320;
@@ -47,8 +49,10 @@ bool parse(int argc, char** argv, Options& opt) {
   for (int i = 1; i < argc; ++i) {
     const std::string key = argv[i];
     if (key != "--probe" && key != "--depth" && key != "--nodes" &&
+        key != "--probe-ms" && key != "--check-updates" &&
         key != "--weights" && key != "--seed") generationOnly = true;
-    if (key == "--resume") opt.resume = true;
+    if (key == "--check-updates") opt.checkUpdates = true;
+    else if (key == "--resume") opt.resume = true;
     else if (key == "--quiet") opt.quiet = true;
     else if (key == "--balance-openings") opt.balanceOpenings = true;
     else if (++i == argc) return false;
@@ -66,6 +70,7 @@ bool parse(int argc, char** argv, Options& opt) {
       if (key == "--positions") opt.positions = n;
       else if (key == "--depth") opt.depth = n;
       else if (key == "--nodes") opt.nodes = n;
+      else if (key == "--probe-ms" && n > 0) opt.probeMs = n;
       else if (key == "--threads") opt.threads = n;
       else if (key == "--random-plies") opt.randomPlies = n;
       else if (key == "--opening-candidates") opt.openingCandidates = n;
@@ -77,6 +82,7 @@ bool parse(int argc, char** argv, Options& opt) {
   }
   if (!opt.depth || opt.depth >= PV::MaxSize) return false;
   if (!opt.probe.empty()) return !generationOnly;
+  if (opt.checkUpdates || opt.probeMs) return false;
   return opt.positions && !opt.output.empty() &&
          (!opt.balanceOpenings || opt.openingCandidates >= 2) &&
          opt.openingCandidates <= 32 && (!opt.openingCandidates || opt.randomPlies) &&
@@ -344,8 +350,47 @@ void configure(Searcher& searcher, const Options& opt) {
   auto config = searcher.getConfig();
   config.maximumTimeMs = config.optimumTimeMs = SearchConfig::InfinityTime;
   config.maximumNodes = opt.nodes;
+  if (opt.probeMs) {
+    config.maximumTimeMs = opt.probeMs;
+    // Keep the last completed iteration even when only a time limit is requested.
+    if (!opt.nodes) config.maximumNodes = UINT64_MAX;
+  }
   searcher.setConfig(config);
   searcher.ttResizeMB(8);
+}
+
+// Check raw state before the evaluation cache can mask an incorrect update.
+bool checkUpdates(Position& pos, const Evaluator& evaluator, unsigned& checked) {
+  Moves moves;
+  const auto check = pos.getCheckState();
+  if (isCheck(check)) {
+    MoveGenerator::generateEvasions(pos, check, moves);
+  } else {
+    MoveGenerator::generateCaptures(pos, moves);
+    MoveGenerator::generateQuiets(pos, moves);
+  }
+  const auto material = evaluator.calculateMaterialScore(pos);
+#if SUNFISH_USE_NNUE
+  const auto parent = evaluator.nnue().refresh(pos);
+#endif
+  for (Move move : moves) {
+    Piece captured;
+    if (!pos.doMove(move, captured)) continue;
+    const auto updated = evaluator.calculateMaterialScoreDiff(material, pos, move, captured);
+    bool matches = updated == evaluator.calculateMaterialScore(pos);
+#if SUNFISH_USE_NNUE
+    auto child = parent;
+    evaluator.nnue().update(child, pos, move, captured);
+    matches = matches && child == evaluator.nnue().refresh(pos);
+#endif
+    pos.undoMove(move, captured);
+    if (!matches) {
+      std::cerr << "Incremental mismatch for " << move.toStringSFEN() << " at ";
+      return false;
+    }
+    ++checked;
+  }
+  return true;
 }
 
 // Compare settings on identical roots without game history or TT carry-over.
@@ -356,7 +401,7 @@ bool probe(const Options& opt) {
   Searcher searcher(evaluator);
   configure(searcher, opt);
   std::ifstream input(opt.probe, std::ios::binary);
-  std::cout << "index\tply\tdepth\tnodes\tcpu_ms\twall_ms\tscore\tmove\tstatus\n";
+  std::cout << "index\tply\tdepth\tnodes\tcpu_ms\twall_ms\tscore\tmove\tstatus\tstatic_black\tchecked\n";
   const unsigned seed = opt.seed < 0 ? 42 : opt.seed;
   unsigned index = 0;
   Psv row;
@@ -374,11 +419,17 @@ bool probe(const Options& opt) {
       std::cerr << "Opponent in check at PSV record " << index + 1 << '\n';
       return false;
     }
+    unsigned checked = 0;
+    if (opt.checkUpdates && !checkUpdates(pos, *evaluator, checked)) {
+      std::cerr << "PSV record " << index + 1 << '\n';
+      return false;
+    }
+    const auto score = evaluator->calculateTotalScore(evaluator->calculateMaterialScore(pos), pos);
     searcher.clean();
     searcher.setRootMoveSeed(seed + index);
     std::cout << index++ << '\t' << row.ply() << '\t';
     if (canDeclare(pos)) {
-      std::cout << "0\t0\t0\t0\t0\tnone\tdeclare\n";
+      std::cout << "0\t0\t0\t0\t0\tnone\tdeclare\t" << score.raw() << '\t' << checked << '\n';
       continue;
     }
     const auto start = std::chrono::steady_clock::now();
@@ -394,7 +445,7 @@ bool probe(const Options& opt) {
     std::cout << result.depth / Searcher::Depth1Ply << '\t' << info.nodes + info.quiesNodes
               << '\t' << 1000.0 * ticks / CLOCKS_PER_SEC << '\t' << wall.count()
               << '\t' << result.score.raw() << '\t' << (terminal ? "none" : result.move.toStringSFEN())
-              << '\t' << status << '\n';
+              << '\t' << status << '\t' << score.raw() << '\t' << checked << '\n';
   }
   if (!index || !input.eof() || input.gcount()) {
     std::cerr << "Empty, truncated or unreadable PSV file: " << opt.probe << '\n';
@@ -467,7 +518,7 @@ bool generate(const Options& opt, FILE* file, unsigned written, const std::vecto
 int main(int argc, char** argv) {
   Options opt;
   if (!parse(argc, argv, opt)) {
-    std::cerr << "Usage: sunfish_gensfen --probe FILE [--weights FILE] [--seed 42] [--depth 10] [--nodes 10000]\n"
+    std::cerr << "Usage: sunfish_gensfen --probe FILE [--probe-ms N] [--check-updates] [--weights FILE] [--seed 42] [--depth 10] [--nodes 10000]\n"
                  "       sunfish_gensfen --positions N --output FILE [--weights FILE] [--starts SFEN_FILE]\n"
                  "  [--depth 10] [--nodes 10000] [--threads 1] [--random-plies 12] [--max-plies 320]\n"
                  "  [--opening-candidates 0] [--opening-margin 80] [--balance-openings] [--seed N] [--quiet] [--resume]\n";
