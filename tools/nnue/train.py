@@ -20,7 +20,9 @@ from network import MODELS, SCORE_SCALE, WEIGHT_SCALE, initial_parameters, load_
 from network import quantize, weight_bytes
 
 
-MODEL = MODELS["MIRRORED_HALF_KP"]
+DEFAULT_MODEL = "MIRRORED_HALF_KP"
+HALF_KP_MODELS = {name: model for name, model in MODELS.items() if name.startswith(DEFAULT_MODEL)}
+MODEL = HALF_KP_MODELS[DEFAULT_MODEL]
 SCORE_LIMIT = 15000 - 256
 CHUNK_BATCHES = 8
 FEATURE_BYTES = 80 * 4
@@ -34,8 +36,9 @@ def quantized(value):
 
 
 class HalfKP(nn.Module):
-    def __init__(self, parameters):
+    def __init__(self, parameters, model=MODEL):
         super().__init__()
+        self.model = model
         self.table, self.bias, self.head = [nn.Parameter(torch.from_numpy(p)) for p in parameters]
 
     def forward(self, rows, qat=True):
@@ -48,7 +51,7 @@ class HalfKP(nn.Module):
             sums = F.embedding(indices.long(), table).sum(1)
         else:
             sums = F.embedding_bag(indices, table, mode="sum")
-        hidden = (sums + bias).clamp(0, 127 / WEIGHT_SCALE).view(-1, 2, MODEL.hidden)
+        hidden = (sums + bias).clamp(0, 127 / WEIGHT_SCALE).view(-1, 2, self.model.hidden)
         score = ((hidden[:, 0] - hidden[:, 1]) * head).sum(1) * SCORE_SCALE
         if qat:
             # Match signed integer division in Nnue::evaluate while retaining gradients.
@@ -57,7 +60,7 @@ class HalfKP(nn.Module):
 
     def export(self):
         weights = [quantize(p.detach().cpu().numpy()) for p in (self.table, self.bias, self.head)]
-        return weight_bytes(MODEL, weights)
+        return weight_bytes(self.model, weights)
 
 
 def digest_stream(stream, prefix=b""):
@@ -221,6 +224,8 @@ def save_checkpoint(directory, net, optimizer, args, progress, epoch, batch):
     version = 3 if getattr(args, "stage_mix", None) is not None else 2
     if args.validation_temperature != args.temperature:
         version = 4  # Older trainers would switch validation targets mid-run.
+    if net.model != MODEL:
+        version = 5  # Older trainers only support 32 units.
     settings = {k: v for k, v in vars(args).items() if k not in ("train_features", "validation_features")}
     state = dict(version=version, args=settings, model=net.state_dict(), progress=progress,
                  optimizer=optimizer.state_dict(), epoch=epoch, batch=batch,
@@ -230,19 +235,19 @@ def save_checkpoint(directory, net, optimizer, args, progress, epoch, batch):
     tmp.replace(directory / "checkpoint.pt")
 
 
-def write_weights(directory, data):
+def write_weights(directory, data, model):
     directory.mkdir(parents=True, exist_ok=True)
-    tmp = directory / (MODEL.filename + ".tmp")
+    tmp = directory / (model.filename + ".tmp")
     tmp.write_bytes(data)
-    tmp.replace(directory / MODEL.filename)
+    tmp.replace(directory / model.filename)
 
 
-def publish(directory, progress):
+def publish(directory, progress, model):
     # The checkpoint is authoritative. Rebuild both outputs on resume so a
     # crash between renames cannot leave duplicate epochs or stale best weights.
     if not progress["history"]:
         return
-    write_weights(directory / "best", progress["best_weights"].numpy().tobytes())
+    write_weights(directory / "best", progress["best_weights"].numpy().tobytes(), model)
     tmp = directory / "history.csv.tmp"
     with tmp.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=progress["history"][0].keys())
@@ -261,6 +266,8 @@ def fingerprint(path):
 
 
 def train(args, state):
+    args.model = getattr(args, "model", DEFAULT_MODEL)
+    model = HALF_KP_MODELS[args.model]
     if getattr(args, "validation_mix", None) is None:
         args.validation_mix = args.mix
     args.validation_temperature = getattr(args, "validation_temperature", args.temperature)
@@ -270,7 +277,7 @@ def train(args, state):
         device = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
     directory = Path(args.output)
     directory.mkdir(parents=True, exist_ok=True)
-    outputs = ("checkpoint.pt", MODEL.filename, "history.csv", Path("best") / MODEL.filename)
+    outputs = ("checkpoint.pt", model.filename, "history.csv", Path("best") / model.filename)
     if not state and any((directory / f).exists() for f in outputs):
         raise ValueError("output already contains training results, use --resume or a new directory")
     for path in (args.train, args.validation):
@@ -294,9 +301,9 @@ def train(args, state):
             for path, sha in zip((args.train, args.validation), hashes)
         )
     torch.manual_seed(args.seed)
-    params = (load_parameters(Path(args.init), MODEL) if args.init and not state
-              else initial_parameters(MODEL, np.random.default_rng(args.seed)))
-    net = HalfKP(params).to(device)
+    params = (load_parameters(Path(args.init), model) if args.init and not state
+              else initial_parameters(model, np.random.default_rng(args.seed)))
+    net = HalfKP(params, model).to(device)
     optimizer = torch.optim.Adam(net.parameters(), lr=args.lr)
     start = skip = 0
     progress = dict(best_loss=math.inf, best_epoch=0, history=[], train_sum=0.0, seen=0)
@@ -317,9 +324,9 @@ def train(args, state):
                 progress["train_sum"] = None
             else:
                 record_validation(progress, net, args, device, start)
-        publish(directory, progress)
+        publish(directory, progress, model)
         if not skip and start:
-            write_weights(directory, net.export())
+            write_weights(directory, net.export(), model)
         if start == args.epochs or stopped(progress, start, args.patience):
             print("Training already complete")
             return
@@ -327,7 +334,7 @@ def train(args, state):
         print(f"Initial model on {device}", flush=True)
         record_validation(progress, net, args, device, 0)
         save_checkpoint(directory, net, optimizer, args, progress, 0, 0)
-        publish(directory, progress)
+        publish(directory, progress, model)
 
     for epoch in range(start, args.epochs):
         lr = args.lr * (args.final_lr / args.lr) ** (epoch / max(1, args.epochs - 1))
@@ -356,8 +363,8 @@ def train(args, state):
         progress.update(train_sum=0.0, seen=0)
         record_validation(progress, net, args, device, epoch + 1, lr, mean)
         save_checkpoint(directory, net, optimizer, args, progress, epoch + 1, 0)
-        write_weights(directory, net.export())
-        publish(directory, progress)
+        write_weights(directory, net.export(), model)
+        publish(directory, progress, model)
         if stopped(progress, epoch + 1, args.patience):
             print(f"Early stopping after {args.patience} epochs without improvement")
             break
@@ -365,6 +372,7 @@ def train(args, state):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, argument_default=argparse.SUPPRESS)
+    parser.add_argument("--model", choices=HALF_KP_MODELS, help="mirrored HalfKP width (default: 32)")
     parser.add_argument("--train")
     parser.add_argument("--validation")
     parser.add_argument("--data-tool")
@@ -400,7 +408,7 @@ def main():
         checkpoint = Path(options.pop("resume")).resolve()
         state = torch.load(checkpoint, map_location="cpu", weights_only=True)
         options["output"] = str(checkpoint.parent)
-        if state["version"] not in (1, 2, 3, 4):
+        if state["version"] not in (1, 2, 3, 4, 5):
             parser.error("unsupported checkpoint version")
         args = argparse.Namespace(**{"opening_weight": 1.0, **state["args"], **options})
     else:

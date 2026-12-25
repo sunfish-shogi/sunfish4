@@ -1,7 +1,7 @@
 # 自己対局から左右反転 HalfKP を学習する
 
 従来版の `eval.bin` または学習済みの NNUE を使って自己対局を行い、
-探索値と対局結果から 32 ユニットの左右反転 HalfKP を学習します。
+探索値と対局結果から左右反転 HalfKP を学習します。既定は 32 ユニットです。
 既存の棋譜から指し手の優劣を学習する場合は [learn.py の手順](README.md#learning-from-recorded-moves) を参照してください。
 
 ## 小規模な動作確認
@@ -36,6 +36,32 @@ USI エンジンは**作業ディレクトリ**の重みを読みます。上の
 ```sh
 (cd out/nnue/run && ../../build/nnue-half-kp/sunfish_usi)
 ```
+
+## 隠れ層の幅を選ぶ
+
+エンジンの構成はビルド時に決まります。学習時には同じ名前を `--model` で指定します。
+
+| ユニット数 | CMake の `SUNFISH_NNUE_MODEL` と学習の `--model` | 重み |
+|---:|---|---|
+| 32（既定） | `MIRRORED_HALF_KP` | `nnue-mirrored-half-kp.bin` |
+| 64 | `MIRRORED_HALF_KP_64` | `nnue-mirrored-half-kp-64.bin` |
+| 128 | `MIRRORED_HALF_KP_128` | `nnue-mirrored-half-kp-128.bin` |
+
+```sh
+cmake -S src/usi -B out/build/half-kp-64 -DCMAKE_BUILD_TYPE=Release \
+  -DSUNFISH_NNUE_MODEL=MIRRORED_HALF_KP_64
+cmake --build out/build/half-kp-64 --target sunfish_usi sunfish_psv sunfish_gensfen -j 2
+python tools/nnue/train.py --model MIRRORED_HALF_KP_64 \
+  --data-tool out/build/half-kp-64/sunfish_psv --train out/nnue/train.psv \
+  --validation out/nnue/validation.psv --output out/nnue/run64
+```
+
+入力の並びは共通なので、学習時の特徴量変換は 32 ユニット版の `sunfish_psv` でも実行できます。
+同一入力と同一変換ツールを使えば `--feature-cache` を再利用できます。
+エンジンと `sunfish_psv evaluate` はビルド時に指定した幅の重みだけを読み込みます。
+`--init` には同じ幅の重みが必要です。`--resume` は保存時の幅を復元します。
+旧形式のチェックポイントは 32 ユニットとして扱います。
+`compare.py` はヘッダーから幅を判定するため、一度に複数の幅を比較できます。
 
 ## 教師生成
 

@@ -9,6 +9,8 @@ The search keeps the parent accumulator when making a move.
 | Build setting | File | Format | Hidden units | Input rows | Bytes |
 | --- | --- | --- | ---: | ---: | ---: |
 | `MIRRORED_HALF_KP` (default) | `nnue-mirrored-half-kp.bin` | `SF4NNUE4` | 32 | 69,030 | 2,209,032 |
+| `MIRRORED_HALF_KP_64` | `nnue-mirrored-half-kp-64.bin` | `SF4NNUE5` | 64 | 69,030 | 4,418,056 |
+| `MIRRORED_HALF_KP_128` | `nnue-mirrored-half-kp-128.bin` | `SF4NNUE6` | 128 | 69,030 | 8,836,104 |
 | `KING_RELATIVE` | `nnue-king-relative.bin` | `SF4NNUE2` | 64 | 9,858 | 631,048 |
 | `KING_RELATIVE_128` | `nnue-king-relative-128.bin` | `SF4NNUE3` | 128 | 9,858 | 1,262,088 |
 | `MIRRORED_PIECE_SQUARE` | `nnue-mirrored-piece-square.bin` | `SF4NNUE1` | 32 | 1,364 | 43,720 |
@@ -19,7 +21,7 @@ rows in order, and the output weights. Every value is a signed byte.
 
 ## King-relative features
 
-The 128- and 64-unit models use the same input features. Each perspective
+Both king-relative models use the same input features. Each perspective
 uses its own color as friendly. White's perspective rotates the board and
 the king square by 180 degrees.
 
@@ -71,7 +73,12 @@ Build `sunfish_gensfen` with the desired teacher evaluator and `sunfish_psv`
 with the default mirrored HalfKP build. Generate 40-byte PackedSfenValue
 records, split and shuffle with `prepare.py`, then train with `train.py`
 using NumPy and PyTorch. The trainer combines search scores with game
-outcomes and exports the same 32-unit weights as the engine.
+outcomes. Select the output width with `train.py --model` using one of the
+three mirrored HalfKP build settings above. The default is 32 units.
+These builds share feature indices, so the same feature converter and
+cache can be used for training all widths. Use matching builds to load
+weights into the engine or run `sunfish_psv evaluate`. The Python tool
+`compare.py` reads the width from each file's header.
 Use `stats.py` to inspect label distributions and duplicate counts. Each run
 writes `history.csv` and the best validation weights under `best/`.
 Use `--resume PATH/checkpoint.pt` to restore the optimizer and history.

@@ -124,6 +124,10 @@ MODELS = {
                                "nnue-king-relative-128.bin", encode_king_relative),
     "MIRRORED_HALF_KP": Model(32, 45 * HALF_KP_PIECE_FEATURES, b"SF4NNUE4",
                               "nnue-mirrored-half-kp.bin", encode_mirrored_half_kp),
+    "MIRRORED_HALF_KP_64": Model(64, 45 * HALF_KP_PIECE_FEATURES, b"SF4NNUE5",
+                                 "nnue-mirrored-half-kp-64.bin", encode_mirrored_half_kp),
+    "MIRRORED_HALF_KP_128": Model(128, 45 * HALF_KP_PIECE_FEATURES, b"SF4NNUE6",
+                                  "nnue-mirrored-half-kp-128.bin", encode_mirrored_half_kp),
 }
 
 

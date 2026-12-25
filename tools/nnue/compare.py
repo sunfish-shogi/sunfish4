@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 
 from network import load_parameters
-from train import HalfKP, MODEL, validate
+from train import HALF_KP_MODELS, HalfKP, validate
 
 
 def main():
@@ -30,7 +30,12 @@ def main():
             parser.error("expected non-empty 40-byte PSV records")
         writer = None
         for path in args.weights:
-            net = HalfKP(load_parameters(path, MODEL))
+            with path.open("rb") as stream:
+                magic = stream.read(8)
+            model = next((m for m in HALF_KP_MODELS.values() if m.magic == magic), None)
+            if model is None:
+                raise ValueError(f"{path}: unsupported mirrored HalfKP format")
+            net = HalfKP(load_parameters(path, model), model)
             for metrics in validate(net, args, "cpu", verbose=False):
                 # An exported network has no original floating-point weights.
                 metrics.pop("quantization_rmse")

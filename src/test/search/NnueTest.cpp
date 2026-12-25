@@ -26,7 +26,7 @@ TEST(NnueTest, testWeightsFormat) {
   std::istringstream trailing(bytes + "x");
   ASSERT_TRUE(Nnue::load(valid) != nullptr);
   ASSERT_TRUE(Nnue::load(badHeader) == nullptr);
-  for (char version : {'1', '2', '3', '4'}) {
+  for (char version : {'1', '2', '3', '4', '5', '6'}) {
     if (version == bytes[7]) {
       continue;
     }
@@ -93,7 +93,7 @@ TEST(NnueTest, testHalfKpLayout) {
   std::string bytes = Nnue::weightMagic();
   const auto inputStart = bytes.size() + Nnue::HiddenSize;
   bytes.resize(bytes.size() + (Nnue::FeatureCount + 2) * Nnue::HiddenSize, 0);
-  ASSERT_EQ(2209032, bytes.size());
+  ASSERT_EQ(8 + 69032 * Nnue::HiddenSize, bytes.size());
 
   // Both kings normalize to 9i (square 8). The rook is on 9a from Black's
   // normalized view and 1i from White's normalized view.

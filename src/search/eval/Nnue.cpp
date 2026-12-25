@@ -8,7 +8,14 @@ namespace sunfish {
 
 const char* Nnue::weightMagic() {
 #if SUNFISH_NNUE_MIRRORED_HALF_KP
+#if SUNFISH_NNUE_HIDDEN_SIZE == 128
+  return "SF4NNUE6";
+#elif SUNFISH_NNUE_HIDDEN_SIZE == 64
+  return "SF4NNUE5";
+#else
+  static_assert(HiddenSize == 32, "Unsupported mirrored HalfKP width");
   return "SF4NNUE4";
+#endif
 #elif SUNFISH_NNUE_HIDDEN_SIZE == 128
   return "SF4NNUE3";
 #elif SUNFISH_NNUE_KING_RELATIVE

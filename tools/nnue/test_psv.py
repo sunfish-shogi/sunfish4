@@ -391,6 +391,48 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             stats.analyze([self.data])
 
+    def test_widths(self):
+        rows, = train.batches(PSV, self.data, 8, "cpu")
+        paths = []
+        for width in (32, 64, 128):
+            name = "MIRRORED_HALF_KP" + (f"_{width}" if width != 32 else "")
+            model = train.HALF_KP_MODELS[name]
+            net = train.HalfKP(train.initial_parameters(model, np.random.default_rng(1)), model)
+            path = self.root / model.filename
+            paths.append(str(path))
+            path.write_bytes(net.export())
+            self.assertEqual(path.stat().st_size, 8 + 69032 * width)
+            restored = train.HalfKP(train.load_parameters(path, model), model)
+            with torch.no_grad():
+                torch.testing.assert_close(net(rows), restored(rows), rtol=0, atol=0)
+            if width != 32:
+                with self.assertRaises(ValueError):
+                    train.load_parameters(path, train.MODEL)
+        output = io.StringIO()
+        cmd = ["compare.py", "--test", str(self.data), "--data-tool", str(PSV), *paths]
+        with patch("sys.argv", cmd), redirect_stdout(output):
+            compare.main()
+        self.assertEqual([r["weights"] for r in csv.DictReader(io.StringIO(output.getvalue()))
+                          if r["stage"] == "all"], paths)
+
+    def test_wide_checkpoint(self):
+        training, validation = self.root / "train", self.root / "val"
+        prepare.prepare([self.data], training, validation, 0.2, 42)
+        name = "MIRRORED_HALF_KP_64"
+        run = self.root / "run"
+        cmd = ["train.py", "--train", str(training), "--validation", str(validation),
+               "--output", str(run), "--data-tool", str(PSV), "--device", "cpu",
+               "--epochs", "1", "--model", name]
+        with redirect_stdout(io.StringIO()), patch("sys.argv", cmd):
+            train.main()
+        weights = run / train.HALF_KP_MODELS[name].filename
+        original = weights.read_bytes()
+        weights.unlink()
+        with redirect_stdout(io.StringIO()), patch("sys.argv", ["train.py", "--resume", str(run / "checkpoint.pt")]):
+            train.main()
+        self.assertEqual(weights.read_bytes(), original)
+        self.assertFalse((run / train.MODEL.filename).exists())
+
     def test_best_and_patience(self):
         training, validation = self.root / "train", self.root / "val"
         prepare.prepare([self.data], training, validation, 0.2, 42)
