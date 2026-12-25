@@ -101,6 +101,7 @@ See the [relabeling instructions](SELFPLAY.md#既存の-psv-の一部を再探�
 The [training volume experiment](VOLUME_EXPERIMENT.md) includes weights from
 three dataset sizes and paired matches. Use `prepare.py --limit` to take a
 fixed number of raw records and `feature_stats.py` to measure coverage.
+The [width experiment](WIDTH_EXPERIMENT.md) compares 32, 64 and 128 units on the same training positions.
 
 ## Learning from recorded moves
 

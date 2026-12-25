@@ -28,6 +28,8 @@ __pycache__/
 !LICENSE.txt
 !/nnue-mirrored-piece-square.bin
 !/nnue-mirrored-half-kp.bin
+!/nnue-mirrored-half-kp-64.bin
+!/nnue-mirrored-half-kp-128.bin
 !/nnue-king-relative.bin
 !/nnue-king-relative-128.bin
 
