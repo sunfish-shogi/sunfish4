@@ -17,6 +17,7 @@ import torch
 
 import benchmark
 import compare
+import compare_labels
 import depth
 import feature_stats
 import prepare
@@ -155,6 +156,31 @@ class Pipeline(unittest.TestCase):
         self.assertEqual((rows[8]["node_limit"], rows[8]["reached"]), ("0", "3"))
         self.assertEqual(float(rows[8]["move_agreement"]), 1.0)
         self.assertEqual(float(rows[8]["score_mae"]), 0.0)
+
+    def test_compare_labels(self):
+        first = np.fromfile(self.data, dtype=stats.RECORD)
+        first["ply"] = [1, 40, 41, 100, 101]
+        first["score"][0] = -32768
+        first.tofile(self.data)
+        other = self.root / "other.psv"
+        changed = first.copy()
+        changed["score"][0] = 32767
+        changed["move"][3] += 1
+        changed.tofile(other)
+        rows = list(compare_labels.compare_labels(self.data, other, block=2))
+        self.assertEqual([r["positions"] for r in rows], [5, 2, 2, 1])
+        self.assertEqual([r["move_changes"] for r in rows], [1, 0, 1, 0])
+        self.assertEqual(rows[0]["score_changes"], 1)
+        self.assertEqual(rows[1]["mean_absolute_change"], 65535 / 2)
+        for field in ("position", "ply", "result", "padding"):
+            bad = first.copy()
+            bad[field][-1] = bytes(32) if field == "position" else 1
+            bad.tofile(other)
+            with self.assertRaisesRegex(ValueError, f"{field} mismatch at record 5"):
+                list(compare_labels.compare_labels(self.data, other, block=2))
+        other.write_bytes(b"x")
+        with self.assertRaises(ValueError):
+            list(compare_labels.compare_labels(self.data, other))
 
     def test_relabel(self):
         original = self.data.read_bytes()
@@ -459,6 +485,22 @@ class Pipeline(unittest.TestCase):
             train.main()
         self.assertEqual((run / "history.csv").read_bytes(), history)
         self.assertEqual((run / "best" / train.MODEL.filename).read_bytes(), snapshots[1])
+
+    def test_unchanged_init_warning(self):
+        training, validation = self.root / "train", self.root / "val"
+        prepare.prepare([self.data], training, validation, 0.2, 42)
+        initial = self.root / "init.bin"
+        initial.write_bytes(train.HalfKP(train.initial_parameters(
+            train.MODEL, np.random.default_rng(42))).export())
+        run = self.root / "run"
+        cmd = ["train.py", "--init", str(initial), "--train", str(training),
+               "--validation", str(validation), "--output", str(run),
+               "--epochs", "1", "--lr", "1e-8", "--device", "cpu", "--data-tool", str(PSV)]
+        errors = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(errors), patch("sys.argv", cmd):
+            train.main()
+        self.assertIn("quantized weights are identical to --init", errors.getvalue())
+        self.assertEqual(initial.read_bytes(), (run / train.MODEL.filename).read_bytes())
 
     def test_split_and_resume(self):
         training, validation = self.root / "train", self.root / "val"

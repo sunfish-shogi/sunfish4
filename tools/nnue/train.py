@@ -333,6 +333,9 @@ def train(args, state):
     else:
         print(f"Initial model on {device}", flush=True)
         record_validation(progress, net, args, device, 0)
+        if args.init:
+            # Keep the comparison valid on resume even if the init file is gone.
+            progress["init_sha256"] = hashlib.sha256(progress["best_weights"].numpy()).hexdigest()
         save_checkpoint(directory, net, optimizer, args, progress, 0, 0)
         publish(directory, progress, model)
 
@@ -363,7 +366,11 @@ def train(args, state):
         progress.update(train_sum=0.0, seen=0)
         record_validation(progress, net, args, device, epoch + 1, lr, mean)
         save_checkpoint(directory, net, optimizer, args, progress, epoch + 1, 0)
-        write_weights(directory, net.export(), model)
+        exported = net.export()
+        if "init_sha256" in progress and hashlib.sha256(exported).hexdigest() == progress["init_sha256"]:
+            print(f"Warning: epoch {epoch + 1} quantized weights are identical to --init. "
+                  "Check the learning rate and number of updates.", file=sys.stderr)
+        write_weights(directory, exported, model)
         publish(directory, progress, model)
         if stopped(progress, epoch + 1, args.patience):
             print(f"Early stopping after {args.patience} epochs without improvement")
