@@ -33,6 +33,8 @@ struct Options {
   bool checkUpdates = false;
   unsigned threads = 1;
   unsigned randomPlies = 12;
+  unsigned branchInterval = 0;
+  unsigned branchUntil = 0;
   unsigned maxPlies = 320;
   unsigned openingCandidates = 0;
   int openingMargin = 80;
@@ -73,6 +75,8 @@ bool parse(int argc, char** argv, Options& opt) {
       else if (key == "--probe-ms" && n > 0) opt.probeMs = n;
       else if (key == "--threads") opt.threads = n;
       else if (key == "--random-plies") opt.randomPlies = n;
+      else if (key == "--branch-interval" && n > 0) opt.branchInterval = n;
+      else if (key == "--branch-until" && n > 0) opt.branchUntil = n;
       else if (key == "--opening-candidates") opt.openingCandidates = n;
       else if (key == "--opening-margin") opt.openingMargin = n;
       else if (key == "--seed") opt.seed = n;
@@ -83,6 +87,11 @@ bool parse(int argc, char** argv, Options& opt) {
   if (!opt.depth || opt.depth >= PV::MaxSize) return false;
   if (!opt.probe.empty()) return !generationOnly;
   if (opt.checkUpdates || opt.probeMs) return false;
+  if (opt.branchInterval || opt.branchUntil) {
+    if (!opt.branchInterval || opt.branchUntil > opt.maxPlies ||
+        opt.branchUntil <= opt.randomPlies || opt.branchInterval > opt.branchUntil - opt.randomPlies ||
+        opt.openingCandidates < 2) return false;
+  }
   return opt.positions && !opt.output.empty() &&
          (!opt.balanceOpenings || opt.openingCandidates >= 2) &&
          opt.openingCandidates <= 32 && (!opt.openingCandidates || opt.randomPlies) &&
@@ -290,7 +299,10 @@ bool play(const Options& opt, const Start& start, Searcher& searcher,
       break;
     }
     Move move;
-    const bool opening = n < opt.randomPlies;
+    // After the initial prefix, sample alternatives only on scheduled plies.
+    const bool opening = n < opt.randomPlies ||
+        (opt.branchInterval && n < opt.branchUntil &&
+         (n + 1 - opt.randomPlies) % opt.branchInterval == 0);
     if (opening && !opt.openingCandidates) {
       move = randomMove(pos, rng);
     } else {
@@ -522,6 +534,7 @@ int main(int argc, char** argv) {
     std::cerr << "Usage: sunfish_gensfen --probe FILE [--probe-ms N] [--check-updates] [--weights FILE] [--seed 42] [--depth 10] [--nodes 10000]\n"
                  "       sunfish_gensfen --positions N --output FILE [--weights FILE] [--starts SFEN_FILE]\n"
                  "  [--depth 10] [--nodes 10000] [--threads 1] [--random-plies 12] [--max-plies 320]\n"
+                 "  [--branch-interval N --branch-until N]\n"
                  "  [--opening-candidates 0] [--opening-margin 80] [--balance-openings] [--seed N] [--quiet] [--resume]\n";
     return 1;
   }

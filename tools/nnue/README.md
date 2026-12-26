@@ -87,6 +87,9 @@ runs and evaluate their exported weights with `compare.py` on a separate set.
 See the [stage experiment](STAGE_EXPERIMENT.md) for training with
 `--stage-mix 1.0 0.9 0.75` and spreading opening choices across less frequently
 visited positions with `--balance-openings`. Both features are opt-in.
+To sample alternatives periodically after the opening, combine
+`--branch-interval 5 --branch-until 40` with at least two opening candidates.
+See the [self-play diversity experiment](DIVERSITY_EXPERIMENT.md).
 Use `depth.py` to compare search limits on the same positions. To grow a
 training set while keeping the evaluation sets fixed, run `prepare.py` with
 `--exclude` for each reserved file. The trainer can reuse decoded rows with

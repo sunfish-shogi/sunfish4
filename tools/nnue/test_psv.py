@@ -321,6 +321,34 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(all(row.split()[5] != "none" for row in rows))
         self.assertGreater(len({row.split()[0] for row in rows[4::6]}), 1)
 
+    def test_periodic_opening(self):
+        cmd = [GEN, "--seed", "11", "--depth", "2", "--nodes", "300", "--positions", "80",
+               "--max-plies", "10", "--opening-margin", "10000", "--balance-openings"]
+
+        def generate(name, prefix, *extra):
+            path = self.root / name
+            subprocess.run(cmd + ["--opening-candidates", "4", "--random-plies", str(prefix),
+                                  *extra, "--output", path], check=True)
+            return path.read_bytes()
+
+        # An interval of one must include every ply through the inclusive limit.
+        self.assertEqual(generate("full", 8),
+                         generate("every", 2, "--branch-interval", "1", "--branch-until", "8"))
+        sparse = generate("sparse", 2, "--branch-interval", "3", "--branch-until", "8")
+        self.assertEqual(sparse, generate("again", 2, "--branch-interval", "3", "--branch-until", "9"))
+        prefix = generate("prefix", 2)
+        self.assertNotEqual(sparse, prefix)
+        # No additional MultiPV search until ply 5 of the first game.
+        self.assertEqual(sparse[:4 * 40], prefix[:4 * 40])
+        for extra in (["--branch-interval", "2"], ["--branch-until", "8"],
+                      ["--branch-interval", "0", "--branch-until", "8"],
+                      ["--branch-interval", "3", "--branch-until", "4"],
+                      ["--branch-interval", "3", "--branch-until", "11"]):
+            bad = subprocess.run(cmd + ["--random-plies", "2", "--opening-candidates", "4",
+                                        *extra, "--output", self.root / "invalid"], capture_output=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertFalse((self.root / "invalid").exists())
+
     def test_balanced_opening(self):
         cmd = [GEN, "--seed", "9", "--depth", "1", "--nodes", "1", "--positions", "8",
                "--max-plies", "2", "--random-plies", "1", "--balance-openings",
