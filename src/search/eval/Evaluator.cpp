@@ -23,6 +23,14 @@ CONSTEXPR_CONST Score EnteringKing = 1000;
 #if SUNFISH_USE_NNUE
 constexpr int NnueScoreLimit = Score::Mate - 256;
 
+int scalePositionalScore(int score) {
+#if defined(SUNFISH_NNUE_POSITION_PERCENT) && SUNFISH_NNUE_POSITION_PERCENT != 100
+  return static_cast<int>(static_cast<int64_t>(score) * SUNFISH_NNUE_POSITION_PERCENT / 100);
+#else
+  return score;
+#endif
+}
+
 Score boundedNnueScore(int score) {
   return static_cast<Score::RawType>(std::max(-NnueScoreLimit, std::min(NnueScoreLimit, score)));
 }
@@ -184,7 +192,7 @@ Score Evaluator::calculateMaterialScoreDiff(Score score,
 
 Score Evaluator::calculatePositionalScore(const Position& position) {
 #if SUNFISH_USE_NNUE
-  return boundedNnueScore(nnue_.evaluate(nnue_.refresh(position)));
+  return boundedNnueScore(scalePositionalScore(nnue_.evaluate(nnue_.refresh(position))));
 #elif !MATERIAL_LEARNING_ONLY
   int32_t score = operate<FeatureOperationType::Evaluate>
                          (ofv_, position, 0);
@@ -210,7 +218,7 @@ Score Evaluator::calculateTotalScore(Score materialScore, const Position& positi
   const int positionalScore = accumulator ? nnue_.evaluate(*accumulator)
                                           : nnue_.evaluate(nnue_.refresh(position));
   // Keep static scores outside the range reserved for mate distances.
-  score = boundedNnueScore(materialScore.raw() + positionalScore);
+  score = boundedNnueScore(materialScore.raw() + scalePositionalScore(positionalScore));
 #else
   score = materialScore + calculatePositionalScore(position);
 #endif

@@ -6,6 +6,11 @@ set(CMAKE_VERBOSE_MAKEFILE ON)
 
 include(../Common.cmake)
 
+option(SUNFISH_SEARCH_DIAGNOSTICS "Collect extra counters for sunfish_gensfen --probe" OFF)
+if(SUNFISH_SEARCH_DIAGNOSTICS)
+    add_definitions(-DSUNFISH_SEARCH_DIAGNOSTICS=1)
+endif()
+
 include_directories("..")
 
 add_subdirectory(../search "${CMAKE_CURRENT_BINARY_DIR}/search")

@@ -53,6 +53,12 @@ if(SUNFISH_USE_NNUE)
         SUNFISH_NNUE_HIDDEN_SIZE=${SUNFISH_NNUE_HIDDEN_SIZE}
     )
     target_compile_definitions(search PRIVATE SUNFISH_NNUE_WEIGHTS_FILE="${EVAL_WEIGHTS}")
+    set(SUNFISH_NNUE_POSITION_PERCENT "100" CACHE STRING "Experimental NNUE positional score percentage")
+    if(NOT "${SUNFISH_NNUE_POSITION_PERCENT}" MATCHES "^([1-9][0-9]?|1[0-9][0-9]|200)$")
+        message(FATAL_ERROR "SUNFISH_NNUE_POSITION_PERCENT must be an integer from 1 to 200")
+    endif()
+    set_property(SOURCE eval/Evaluator.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        SUNFISH_NNUE_POSITION_PERCENT=${SUNFISH_NNUE_POSITION_PERCENT})
     target_sources(search PRIVATE eval/Nnue.cpp eval/Nnue.hpp)
 else()
     target_sources(search PRIVATE eval/FeatureTemplates.hpp eval/FeatureVector.cpp eval/FeatureVector.hpp)

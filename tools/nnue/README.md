@@ -90,6 +90,7 @@ visited positions with `--balance-openings`. Both features are opt-in.
 To sample alternatives periodically after the opening, combine
 `--branch-interval 5 --branch-until 40` with at least two opening candidates.
 See the [self-play diversity experiment](DIVERSITY_EXPERIMENT.md).
+See [score scale and search diagnostics](SEARCH_9420183.md) for `scale.py`, depth-by-depth move changes, and compile-time NNUE scaling.
 Use `depth.py` to compare search limits on the same positions. To grow a
 training set while keeping the evaluation sets fixed, run `prepare.py` with
 `--exclude` for each reserved file. The trainer can reuse decoded rows with

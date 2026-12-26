@@ -1,5 +1,6 @@
 # 同じ探索量での従来版と NNUE 版の比較
 
+[942 万局面版の評価値・探索効率・倍率比較](SEARCH_9420183.md) も参照してください。
 従来版は Sunfish4 v0.1.3 の `eval.bin`、NNUE 版は [593,628 局面で学習した重み](models/selfplay-593628/nnue-mirrored-half-kp.bin)
 を使いました。どちらも Linux x86-64、Release、探索 1 スレッドです。
 

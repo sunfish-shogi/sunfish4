@@ -682,6 +682,9 @@ Score Searcher::search(Tree& tree,
     int newDepth = nullDepth(depth, standPat, beta);
     NodeStat newNodeStat = NodeStat::normal().unsetNullMoveSearch();
 
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+    tree.info.nullAttempts++;
+#endif
     doNullMove(tree, tt_);
 
     Score score = newDepth < Depth1Ply
@@ -934,6 +937,9 @@ Score Searcher::search(Tree& tree,
                              -newAlpha,
                              newNodeStat);
     } else {
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+      if (reduced != 0) tree.info.lmrAttempts++;
+#endif
       // nega-scout
       score = -search<false>(tree,
                              newDepth,
@@ -944,6 +950,9 @@ Score Searcher::search(Tree& tree,
       if (!isInterrupted() &&
           score > newAlpha &&
           (reduced != 0 || score < beta)) {
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+        if (reduced != 0) tree.info.lmrResearches++;
+#endif
         newDepth = newDepth + reduced;
         score = -search<false>(tree,
                                newDepth,

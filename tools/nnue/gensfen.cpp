@@ -1,5 +1,8 @@
 // Self-play teachers for the evaluator selected at compile time.
 #include "psv.hpp"
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+#include "search/Param.hpp"
+#endif
 #include "core/move/MoveGenerator.hpp"
 #include "core/record/Record.hpp"
 #include "core/util/CoreUtil.hpp"
@@ -405,6 +408,41 @@ bool checkUpdates(Position& pos, const Evaluator& evaluator, unsigned& checked) 
   return true;
 }
 
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+// Single-PV probe only. An interrupted iteration can also emit a PV update.
+class ProbeTrace : public SearchHandler {
+public:
+  unsigned high = 0, low = 0;
+  std::vector<std::pair<int, Move>> moves;
+
+  void onStart(const Searcher&) override {
+    high = low = 0;
+    moves.clear();
+  }
+  void onFailLow(const Searcher&, const PV&, float, int, Score) override { ++low; }
+  void onFailHigh(const Searcher&, const PV&, float, int, Score) override { ++high; }
+  void onIterateEnd(const Searcher&, float, int) override {}
+  void onUpdatePV(const Searcher&, const PV& pv, float, int depth, Score, int rank) override {
+    if (rank == 1 && pv.size()) moves.emplace_back(depth, pv.getMove(0));
+  }
+
+  void print(const SearchInfo& info, int completed) const {
+    unsigned attempts = high + low;
+    for (const auto& item : moves) {
+      if (item.first <= completed && item.first >= ASP_MIN_DEPTH * Searcher::Depth1Ply) ++attempts;
+    }
+    std::cout << '\t' << info.quiesNodes << '\t' << info.nullAttempts << '\t' << info.nullMovePruning
+              << '\t' << info.lmrAttempts << '\t' << info.lmrResearches << '\t' << attempts
+              << '\t' << high << '\t' << low << '\t';
+    for (const auto& item : moves) {
+      if (item.first <= completed) {
+        std::cout << item.first / Searcher::Depth1Ply << ':' << item.second.toStringSFEN() << ',';
+      }
+    }
+  }
+};
+#endif
+
 // Compare settings on identical roots without game history or TT carry-over.
 // Report total search work, including any abandoned final iteration.
 bool probe(const Options& opt) {
@@ -413,7 +451,16 @@ bool probe(const Options& opt) {
   Searcher searcher(evaluator);
   configure(searcher, opt);
   std::ifstream input(opt.probe, std::ios::binary);
-  std::cout << "index\tply\tdepth\tnodes\tcpu_ms\twall_ms\tscore\tmove\tstatus\tstatic_black\tchecked\tmove16\n";
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+  ProbeTrace trace;
+  searcher.setHandler(&trace);
+#endif
+  std::cout << "index\tply\tdepth\tnodes\tcpu_ms\twall_ms\tscore\tmove\tstatus\tstatic_black\tchecked\tmove16";
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+  std::cout << "\tqnodes\tnull_attempts\tnull_cuts\tlmr_attempts\tlmr_researches"
+               "\tasp_attempts\tasp_high\tasp_low\titerations";
+#endif
+  std::cout << '\n';
   const unsigned seed = opt.seed < 0 ? 42 : opt.seed;
   unsigned index = 0;
   Psv row;
@@ -441,7 +488,11 @@ bool probe(const Options& opt) {
     searcher.setRootMoveSeed(seed + index);
     std::cout << index++ << '\t' << row.ply() << '\t';
     if (canDeclare(pos)) {
-      std::cout << "0\t0\t0\t0\t0\tnone\tdeclare\t" << score.raw() << '\t' << checked << "\t0\n";
+      std::cout << "0\t0\t0\t0\t0\tnone\tdeclare\t" << score.raw() << '\t' << checked << "\t0";
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+      std::cout << "\t0\t0\t0\t0\t0\t0\t0\t0\t";
+#endif
+      std::cout << '\n';
       continue;
     }
     const auto start = std::chrono::steady_clock::now();
@@ -458,7 +509,11 @@ bool probe(const Options& opt) {
               << '\t' << 1000.0 * ticks / CLOCKS_PER_SEC << '\t' << wall.count()
               << '\t' << result.score.raw() << '\t' << (terminal ? "none" : result.move.toStringSFEN())
               << '\t' << status << '\t' << score.raw() << '\t' << checked
-              << '\t' << Psv::encodeMove(result.move) << '\n';
+              << '\t' << Psv::encodeMove(result.move);
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+    trace.print(info, result.depth);
+#endif
+    std::cout << '\n';
   }
   if (!index || !input.eof() || input.gcount()) {
     std::cerr << "Empty, truncated or unreadable PSV file: " << opt.probe << '\n';

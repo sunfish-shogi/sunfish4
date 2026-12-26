@@ -23,6 +23,11 @@ struct SearchInfo {
   uint64_t failHigh;
   uint64_t failHighFirst;
   uint64_t singularExtension;
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+  uint64_t nullAttempts;
+  uint64_t lmrAttempts;
+  uint64_t lmrResearches;
+#endif
 };
 
 inline void initializeSearchInfo(SearchInfo& info) {
@@ -40,6 +45,11 @@ inline void mergeSearchInfo(SearchInfo& dst, const SearchInfo& src) {
   dst.failHigh          += src.failHigh;
   dst.failHighFirst     += src.failHighFirst;
   dst.singularExtension += src.singularExtension;
+#ifdef SUNFISH_SEARCH_DIAGNOSTICS
+  dst.nullAttempts      += src.nullAttempts;
+  dst.lmrAttempts       += src.lmrAttempts;
+  dst.lmrResearches     += src.lmrResearches;
+#endif
 }
 
 template <class T>

@@ -23,6 +23,7 @@ import feature_stats
 import prepare
 import relabel
 import stats
+import scale
 import train
 
 
@@ -92,6 +93,12 @@ class Pipeline(unittest.TestCase):
         cmd = [GEN, "--probe", self.data, "--depth", "3", "--nodes", "1"]
         rows = list(csv.DictReader(subprocess.check_output(cmd, text=True).splitlines(), delimiter="\t"))
         self.assertEqual([int(r["ply"]) for r in rows], [1, 2, 3, 4, 5])
+        if "iterations" in rows[0]:
+            for row in rows:
+                self.assertEqual(row["iterations"], "1:" + row["move"] + ",")
+                self.assertLessEqual(int(row["qnodes"]), int(row["nodes"]))
+                self.assertLessEqual(int(row["null_cuts"]), int(row["null_attempts"]))
+                self.assertLessEqual(int(row["lmr_researches"]), int(row["lmr_attempts"]))
         self.assertTrue(all(r["depth"] == "1" and r["status"] == "ok" for r in rows))
         self.assertNotEqual(subprocess.run(cmd + ["--max-plies", "5"], capture_output=True).returncode, 0)
         for data in (b"", self.data.read_bytes()[:-1], bytes(40)):
@@ -273,6 +280,36 @@ class Pipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             relabel.relabel(args)
         self.assertFalse(args.output.exists())
+
+    def test_score_scale(self):
+        rows = np.fromfile(self.data, dtype=stats.RECORD)[:3]
+        # The second position is White to move. Ignore the mate score.
+        probe = [dict(index=i, ply=i+1, score=value, depth=3, static_black=0,
+                      status="ok" if i < 2 else "mate")
+                 for i, value in enumerate([30, 10, 15000])]
+        result = list(scale.summarize(rows, probe, np.array([10, -10, 0]),
+                                      np.array([20, 0, 0])))
+        total, positional = [r for r in result if r["stage"] == "all" and
+                             r["x"] == "nnue" and r["y"] == "search"]
+        self.assertEqual(total["excluded"], 1)
+        self.assertAlmostEqual(total["slope"], 2)
+        self.assertAlmostEqual(total["intercept"], -10)
+        self.assertEqual(total["sign_agreement"], 0.5)
+        self.assertIsNone(positional["slope"])
+        self.assertAlmostEqual(positional["rmse"], 10)
+
+    def test_probe_diagnostics(self):
+        row = dict(qnodes=60, null_attempts=4, null_cuts=3, lmr_attempts=10, lmr_researches=1,
+                   asp_attempts=5, asp_high=2, asp_low=1, iterations="1:7g7f,2:2g2f,3:2g2f,")
+        result = benchmark.diagnostics([row], 100)
+        self.assertEqual(result["qnode_rate"], 0.6)
+        self.assertEqual(result["null_cut_rate"], 0.75)
+        self.assertEqual(result["lmr_research_rate"], 0.1)
+        self.assertEqual(result["asp_high_rate"], 0.4)
+        self.assertEqual(result["asp_low_rate"], 0.2)
+        self.assertEqual(result["move_change_rate"], 0.5)
+        self.assertEqual(benchmark.transitions([row]), {2: [1, 1], 3: [1, 0]})
+        self.assertIsNone(benchmark.ratio(0, 0))
 
     def test_benchmark(self):
         records = np.fromfile(self.data, dtype=stats.RECORD)
