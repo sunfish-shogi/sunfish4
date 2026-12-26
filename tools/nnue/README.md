@@ -98,6 +98,7 @@ Use `relabel.py` to re-search a range of plies in an existing PSV dataset.
 It writes new search scores and best moves while retaining game outcomes.
 Use `compare_labels.py first.psv second.psv` to verify alignment and measure changes by stage.
 See the [teacher search experiment](TEACHER_EXPERIMENT.md) for a paired comparison.
+The [from-scratch experiment](FRESH_TEACHER_EXPERIMENT.md) compares both teachers across three paired seeds.
 See the [relabeling instructions](SELFPLAY.md#既存の-psv-の一部を再探索する).
 
 The [training volume experiment](VOLUME_EXPERIMENT.md) includes weights from

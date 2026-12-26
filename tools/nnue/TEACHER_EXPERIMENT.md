@@ -1,5 +1,7 @@
 # 既存の 32 ユニット版に深い探索値を追加学習する
 
+[同じ教師データを使った新規学習の比較](FRESH_TEACHER_EXPERIMENT.md) もあります。
+
 [前回の 32 ユニット版](models/selfplay-3914849/nnue-mirrored-half-kp.bin) を起点に、
 [序盤だけを再探索した実験](RELABEL_EXPERIMENT.md) の対象を全手数帯に広げました。
 3,914,849 学習局面のうち 131,072 局面（約 3.35%）に絞った追加学習です。
