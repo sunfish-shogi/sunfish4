@@ -214,6 +214,46 @@ class Pipeline(unittest.TestCase):
             relabel.relabel(args)
             self.assertEqual(parallel, args.output.read_bytes())
 
+    def test_search_budget(self):
+        args = Namespace(input=self.data, output=self.root / "out", min_ply=0, max_ply=65535,
+                         data_tool=GEN, weights=train.MODEL.filename, nodes=1000, depth=2,
+                         seed=42, workers=1, search_seconds=0.003)
+        header = "index\tply\tstatus\tdepth\tmove16\tscore\tcpu_ms\n"
+        rows = ("0\t1\tok\t2\t1\t99\t1\n"
+                "1\t2\tmate\t2\t0\t0\t2\n"
+                "2\t3\tok\t2\t2\t55\t1\n")
+        with patch.object(subprocess, "Popen") as popen:
+            process = popen.return_value.__enter__.return_value
+            process.stdout = io.StringIO(header + rows)
+            process.poll.return_value = None
+            counts = relabel.relabel(args)
+            process.terminate.assert_called_once()
+            self.assertEqual(counts["cpu_ms"], 3)
+            self.assertEqual(counts["positions"], 2)
+            self.assertEqual(counts["skipped"], 1)
+            self.assertEqual(counts["limited"], 1)
+            out = np.fromfile(args.output, dtype=stats.RECORD)
+            self.assertEqual(len(out), 2)
+            self.assertEqual(out[0]["score"], 99)
+            self.assertEqual(out[1].tobytes(), self.data.read_bytes()[40:80])
+            args.output = self.root / "bad"
+            process.wait.return_value = 0
+            for bad in ("", header, header + rows.splitlines()[0],
+                        header + rows.replace("99\t1", "99\tnan"),
+                        header + rows.replace("99\t1", "99\t-1")):
+                process.stdout = io.StringIO(bad)
+                with self.assertRaises(ValueError):
+                    relabel.relabel(args)
+                self.assertFalse(args.output.exists())
+        args.search_seconds = 60
+        counts = relabel.relabel(args)
+        self.assertEqual(counts["limited"], 0)
+        self.assertEqual(counts["positions"], len(POSITIONS))
+        args.search_seconds = None
+        args.output = self.root / "full"
+        relabel.relabel(args)
+        self.assertEqual((self.root / "bad").read_bytes(), args.output.read_bytes())
+
     def test_relabel_errors(self):
         args = Namespace(input=self.data, output=self.root / "out", min_ply=1, max_ply=40,
                          data_tool=GEN, weights=train.MODEL.filename, nodes=1, depth=1,
